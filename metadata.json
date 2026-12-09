@@ -1,0 +1,8 @@
+{
+  "name": "Smart Inventory Management System",
+  "description": "Campus stationery store inventory management dashboard for tracking products, stock movements, low-stock alerts, and AI-assisted inventory insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
