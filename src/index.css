@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
@@ -6,12 +7,56 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+:root {
+  --invento-canvas: #f5f8fd;
+  --invento-sidebar: #eef4fc;
+  --invento-sidebar-hover: #e4eefb;
+  --invento-sidebar-active: #dce8fb;
+  --invento-topbar: rgba(255, 255, 255, 0.94);
+  --invento-surface: #ffffff;
+  --invento-surface-subtle: #f8fbff;
+  --invento-border: #e1e8f2;
+  --invento-border-strong: #cbd5e1;
+  --invento-text-primary: #0f172a;
+  --invento-text-secondary: #475569;
+  --invento-text-muted: #64748b;
+  --invento-accent: #2563eb;
+  --invento-accent-hover: #1d4ed8;
+  --invento-accent-teal: #0d9488;
+  --invento-accent-green: #16a34a;
+  --invento-accent-orange: #ea580c;
+  --invento-accent-purple: #7c3aed;
+  --invento-radius-card: 16px;
+  --invento-radius-control: 10px;
+  --invento-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 6px 18px -8px rgba(37, 99, 235, 0.08);
+  --invento-shadow-card-hover: 0 4px 12px rgba(15, 23, 42, 0.05), 0 12px 24px -10px rgba(37, 99, 235, 0.12);
+}
+
+html.dark {
+  --invento-canvas: #090e1a;
+  --invento-sidebar: #0d1526;
+  --invento-sidebar-hover: #162038;
+  --invento-sidebar-active: rgba(37, 99, 235, 0.18);
+  --invento-topbar: rgba(15, 23, 42, 0.94);
+  --invento-surface: #0f172a;
+  --invento-surface-subtle: #162033;
+  --invento-border: #1e293b;
+  --invento-border-strong: #334155;
+  --invento-text-primary: #f1f5f9;
+  --invento-text-secondary: #cbd5e1;
+  --invento-text-muted: #94a3b8;
+  --invento-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 28px -14px rgba(0, 0, 0, 0.55);
+  --invento-shadow-card-hover: 0 6px 18px rgba(0, 0, 0, 0.4), 0 16px 34px -14px rgba(37, 99, 235, 0.16);
+}
+
 @layer base {
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: var(--invento-canvas);
+    color: var(--invento-text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     scrollbar-width: none;
     -ms-overflow-style: none;
   }
@@ -41,6 +86,32 @@
   .font-display {
     font-family: var(--font-display);
   }
+}
+
+.invento-card {
+  background-color: var(--invento-surface);
+  border: 1px solid var(--invento-border);
+  border-radius: var(--invento-radius-card);
+  box-shadow: var(--invento-shadow-card);
+  transition: box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.invento-card:hover {
+  box-shadow: var(--invento-shadow-card-hover);
+}
+
+.invento-control {
+  border-radius: var(--invento-radius-control);
+  border: 1px solid var(--invento-border);
+  background-color: var(--invento-surface);
+  color: var(--invento-text-primary);
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.invento-control:focus-visible {
+  outline: none;
+  border-color: var(--invento-accent);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
 }
 
 .tabular-nums {

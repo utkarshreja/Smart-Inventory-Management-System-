@@ -20,5 +20,8 @@ export function formatShortDate(isoString: string): string {
 }
 
 export function formatCurrency(amount: number, symbol = '$'): string {
-  return `${symbol}${amount.toFixed(2)}`;
+  return `${symbol}${amount.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }

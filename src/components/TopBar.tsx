@@ -1,29 +1,108 @@
-import React, { useState } from 'react';
-import { ArrowLeftRight, Menu } from 'lucide-react';
-import { NavigationPage, StoreSettings } from '../types/inventory';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bell,
+  Building2,
+  Menu,
+  Monitor,
+  Moon,
+  Package,
+  PanelLeft,
+  PanelLeftOpen,
+  Plus,
+  Search,
+  Sun,
+} from 'lucide-react';
+import {
+  NavigationPage,
+  Product,
+  StoreSettings,
+  ThemePreference,
+  WarehouseProductItem,
+  WarehouseSummaryMetrics,
+} from '../types/inventory';
+import { getStockHealthStatus } from '../utils/inventoryLogic';
 import Magnet from './reactbits/Magnet';
+import { WarehouseSelector } from './WarehouseSelector';
 
 interface TopBarProps {
   activePage: NavigationPage;
   onOpenMobileMenu: () => void;
+  onToggleDesktopSidebar?: () => void;
+  sidebarCollapsed?: boolean;
   onNavigate: (page: NavigationPage) => void;
   settings: StoreSettings;
+  selectedWarehouseId: string;
+  onSelectWarehouse: (warehouseId: string) => void;
+  warehouseSummaries: WarehouseSummaryMetrics[];
+  totalUniqueProducts: number;
+  combinedStockUnits: number;
+  onCycleTheme: () => void;
+  products?: Product[];
+  lowStockItems?: WarehouseProductItem[];
+  onRestockProduct?: (warehouseId: string, productId: string) => void;
 }
 
 const PAGE_TITLES: Record<NavigationPage, string> = {
   dashboard: 'Dashboard',
+  warehouses: 'Warehouses',
   products: 'Products',
   'stock-movement': 'Stock Movement',
+  'stock-transfer': 'Stock Transfer',
   'low-stock-alerts': 'Low Stock Alerts',
   'movement-history': 'Movement History',
+  reports: 'Warehouse Reports',
   'ai-assistant': 'AI Inventory Assistant',
   settings: 'Settings',
 };
 
+const QUICK_ROUTES: { id: NavigationPage; label: string; keywords: string }[] = [
+  { id: 'dashboard', label: 'Dashboard', keywords: 'overview home summary kpi' },
+  { id: 'warehouses', label: 'Warehouses', keywords: 'locations hubs branches stores' },
+  { id: 'products', label: 'Products', keywords: 'catalog sku inventory items' },
+  { id: 'stock-movement', label: 'Stock Movement', keywords: 'in out adjust restock' },
+  { id: 'stock-transfer', label: 'Stock Transfer', keywords: 'transfer move inter-warehouse' },
+  { id: 'low-stock-alerts', label: 'Low Stock Alerts', keywords: 'alerts reorder critical out' },
+  { id: 'movement-history', label: 'Movement History', keywords: 'audit log transactions' },
+  { id: 'reports', label: 'Reports', keywords: 'analytics charts comparison' },
+  { id: 'ai-assistant', label: 'AI Inventory Assistant', keywords: 'assistant prompt insights' },
+  { id: 'settings', label: 'Settings', keywords: 'preferences theme profile reset' },
+];
+
+const THEME_LABELS: Record<ThemePreference, string> = {
+  light: 'Light theme',
+  dark: 'Dark theme',
+  system: 'System theme',
+};
+
 const AVATAR_URL = '/src/assets/images/store_manager_avatar_1796795685355.jpg';
 
-export function TopBar({ activePage, onOpenMobileMenu, onNavigate, settings }: TopBarProps) {
+export function TopBar({
+  activePage,
+  onOpenMobileMenu,
+  onToggleDesktopSidebar,
+  sidebarCollapsed = false,
+  onNavigate,
+  settings,
+  selectedWarehouseId,
+  onSelectWarehouse,
+  warehouseSummaries,
+  totalUniqueProducts,
+  combinedStockUnits,
+  onCycleTheme,
+  products = [],
+  lowStockItems = [],
+  onRestockProduct,
+}: TopBarProps) {
   const [imgError, setImgError] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const alertsContainerRef = useRef<HTMLDivElement | null>(null);
 
   const initials = settings.managerName
     .split(' ')
@@ -32,56 +111,394 @@ export function TopBar({ activePage, onOpenMobileMenu, onNavigate, settings }: T
     .map((n) => n[0]?.toUpperCase() ?? '')
     .join('');
 
+  const ThemeIcon =
+    settings.theme === 'dark' ? Moon : settings.theme === 'system' ? Monitor : Sun;
+
+  const activeWarehouses = useMemo(
+    () => warehouseSummaries.filter((s) => s.warehouse.status === 'Active'),
+    [warehouseSummaries]
+  );
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return { pages: [], warehouses: [], products: [] };
+
+    return {
+      pages: QUICK_ROUTES.filter(
+        (r) => r.label.toLowerCase().includes(q) || r.keywords.includes(q)
+      ).slice(0, 3),
+      warehouses: activeWarehouses
+        .filter(
+          (w) =>
+            w.warehouse.name.toLowerCase().includes(q) ||
+            w.warehouse.code.toLowerCase().includes(q) ||
+            w.warehouse.location.toLowerCase().includes(q)
+        )
+        .slice(0, 3),
+      products: products
+        .filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) ||
+            p.sku.toLowerCase().includes(q) ||
+            p.category.toLowerCase().includes(q)
+        )
+        .slice(0, 4),
+    };
+  }, [searchQuery, activeWarehouses, products]);
+
+  const hasSearchResults =
+    searchResults.pages.length > 0 ||
+    searchResults.warehouses.length > 0 ||
+    searchResults.products.length > 0;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setAlertsOpen(false);
+        setSearchOpen(true);
+        searchInputRef.current?.focus();
+      } else if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setAlertsOpen(false);
+      }
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+      if (alertsContainerRef.current && !alertsContainerRef.current.contains(e.target as Node)) {
+        setAlertsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onClickOutside);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onClickOutside);
+    };
+  }, []);
+
+  const visibleLowStockCount = settings.lowStockEmailAlerts ? lowStockItems.length : 0;
+
   return (
-    <header className="h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
-      {/* Zone 1: Mobile toggle + Contextual Breadcrumb */}
-      <div className="flex-1 flex items-center gap-2 sm:gap-3 min-w-0 overflow-hidden">
+    <header className="h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-[#E1E8F2] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-30">
+      {/* Left Zone: Sidebar toggles + Global Warehouse Selector + Breadcrumb */}
+      <div className="flex-1 flex items-center gap-1.5 sm:gap-2.5 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="Open navigation menu"
-          className="lg:hidden p-2 -ml-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0"
+          className="lg:hidden p-2 -ml-1 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-[10px] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-[#EEF4FC] dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0"
         >
           <Menu className="w-5 h-5" />
         </button>
 
-        <div className="flex items-center gap-2 min-w-0 text-sm overflow-hidden">
-          <span className="hidden xl:inline text-slate-500 whitespace-nowrap shrink-0">
-            Smart Inventory Management System
-          </span>
-          <span className="hidden xl:inline text-slate-300 shrink-0" aria-hidden="true">
+        {onToggleDesktopSidebar && (
+          <button
+            type="button"
+            onClick={onToggleDesktopSidebar}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="hidden lg:inline-flex items-center justify-center w-9 h-9 rounded-[10px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-[#EEF4FC] dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-[18px] h-[18px]" />
+            ) : (
+              <PanelLeft className="w-[18px] h-[18px]" />
+            )}
+          </button>
+        )}
+
+        <WarehouseSelector
+          selectedWarehouseId={selectedWarehouseId}
+          onSelectWarehouse={onSelectWarehouse}
+          warehouseSummaries={warehouseSummaries}
+          totalUniqueProducts={totalUniqueProducts}
+          combinedStockUnits={combinedStockUnits}
+          onManageWarehouses={() => onNavigate('warehouses')}
+        />
+
+        <div className="hidden md:flex items-center gap-2 min-w-0 text-sm overflow-hidden">
+          <span className="text-slate-300 dark:text-slate-700 shrink-0" aria-hidden="true">
             /
           </span>
-          <h1 className="font-display font-semibold text-slate-900 truncate">
+          <h1 className="font-display text-[15px] font-semibold text-slate-900 dark:text-slate-100 truncate">
             {PAGE_TITLES[activePage]}
           </h1>
         </div>
       </div>
 
-      {/* Zone 2 & 3: Prototype notice + Primary CTA with subtle Magnet + Profile link */}
-      <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
-        <span className="hidden md:inline text-xs text-slate-500 whitespace-nowrap">
-          Prototype · Sample Data
-        </span>
-
-        {activePage !== 'stock-movement' && (
-          <Magnet padding={34} magnetStrength={7} maxOffset={4} scale={1.015}>
-            <button
-              type="button"
-              onClick={() => onNavigate('stock-movement')}
-              className="group inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 hover:shadow-[0_4px_12px_rgba(37,99,235,0.28)] transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+      {/* Right Zone: Real Quick Search + Quick Action + Theme + Low-Stock Bell + Profile */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* Global Real Search Field (Desktop/Laptop) */}
+        <div ref={searchContainerRef} className="relative hidden lg:block">
+          <div className="relative flex items-center">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+            <label htmlFor="topbar-global-search" className="sr-only">
+              Search products, warehouses, or pages
+            </label>
+            <input
+              ref={searchInputRef}
+              id="topbar-global-search"
+              type="search"
+              value={searchQuery}
+              onFocus={() => {
+                setAlertsOpen(false);
+                if (searchQuery.trim()) setSearchOpen(true);
+              }}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchOpen(e.target.value.trim().length > 0);
+              }}
+              placeholder="Search SKU or page..."
+              className="w-44 xl:w-56 pl-9 pr-11 py-1.5 h-[38px] text-[13px] bg-[#F6F9FE] dark:bg-slate-800/80 border border-[#E1E8F2] dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 rounded-[10px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 transition-colors"
+            />
+            <span
+              className="hidden xl:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-400 dark:text-slate-500 border border-[#E1E8F2] dark:border-slate-700 bg-white dark:bg-slate-900 rounded-md absolute right-2 pointer-events-none"
+              aria-hidden="true"
             >
-              <ArrowLeftRight className="w-4 h-4 shrink-0 transition-transform duration-150 group-hover:rotate-12" />
-              <span>Record Movement</span>
-            </button>
-          </Magnet>
-        )}
+              ⌘K
+            </span>
+          </div>
 
+          {searchOpen && searchQuery.trim().length > 0 && (
+            <div
+              role="region"
+              aria-label="Quick search results"
+              className="absolute right-0 top-full mt-2 w-80 sm:w-96 z-50 bg-white dark:bg-slate-900 border border-[#E1E8F2] dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden"
+            >
+              <div className="max-h-80 overflow-y-auto p-2 space-y-2">
+                {!hasSearchResults ? (
+                  <p className="px-3 py-5 text-xs text-center text-slate-500 dark:text-slate-400">
+                    No matching products, warehouses, or pages for "{searchQuery}".
+                  </p>
+                ) : (
+                  <>
+                    {searchResults.products.length > 0 && (
+                      <div>
+                        <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Products
+                        </p>
+                        {searchResults.products.map((product) => (
+                          <button
+                            key={product.id}
+                            type="button"
+                            onClick={() => {
+                              onNavigate('products');
+                              setSearchOpen(false);
+                              setSearchQuery('');
+                            }}
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left hover:bg-[#EEF4FC] dark:hover:bg-slate-800 transition-colors"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <Package className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                              <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                                {product.name}
+                              </span>
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                              {product.sku}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {searchResults.warehouses.length > 0 && (
+                      <div>
+                        <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Warehouses
+                        </p>
+                        {searchResults.warehouses.map((summary) => (
+                          <button
+                            key={summary.warehouse.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectWarehouse(summary.warehouse.id);
+                              setSearchOpen(false);
+                              setSearchQuery('');
+                            }}
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left hover:bg-[#EEF4FC] dark:hover:bg-slate-800 transition-colors"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <Building2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                              <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                                {summary.warehouse.name}
+                              </span>
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                              {summary.warehouse.code}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {searchResults.pages.length > 0 && (
+                      <div>
+                        <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Navigation
+                        </p>
+                        {searchResults.pages.map((route) => (
+                          <button
+                            key={route.id}
+                            type="button"
+                            onClick={() => {
+                              onNavigate(route.id);
+                              setSearchOpen(false);
+                              setSearchQuery('');
+                            }}
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left hover:bg-[#EEF4FC] dark:hover:bg-slate-800 transition-colors"
+                          >
+                            <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                              {route.label}
+                            </span>
+                            <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Quick Action Button */}
+        <Magnet padding={24} magnetStrength={5} maxOffset={2} scale={1.015}>
+          <button
+            type="button"
+            onClick={() =>
+              onNavigate(activePage === 'stock-movement' ? 'stock-transfer' : 'stock-movement')
+            }
+            aria-label={
+              activePage === 'stock-movement'
+                ? 'Transfer Stock Between Warehouses'
+                : 'Record Stock Movement'
+            }
+            title={
+              activePage === 'stock-movement' ? 'Transfer Stock' : 'Record Stock Movement'
+            }
+            className="group inline-flex items-center justify-center gap-1.5 h-[38px] px-2.5 sm:px-3.5 text-xs sm:text-[13px] font-semibold text-white bg-blue-600 rounded-[10px] shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 hover:shadow-[0_4px_12px_rgba(37,99,235,0.26)] transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
+          >
+            <Plus className="w-4 h-4 shrink-0 transition-transform duration-150 group-hover:rotate-90" />
+            <span className="hidden sm:inline">
+              {activePage === 'stock-movement' ? 'Transfer Stock' : 'Record Movement'}
+            </span>
+          </button>
+        </Magnet>
+
+        {/* Theme Switcher */}
+        <button
+          type="button"
+          onClick={onCycleTheme}
+          title={`${THEME_LABELS[settings.theme]} (click to switch)`}
+          aria-label={`Switch appearance theme. Active: ${THEME_LABELS[settings.theme]}`}
+          className="w-[38px] h-[38px] flex items-center justify-center rounded-[10px] border border-[#E1E8F2] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-[#F6F9FE] dark:hover:bg-slate-700/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0"
+        >
+          <ThemeIcon className="w-4 h-4" />
+        </button>
+
+        {/* Real Low-Stock Alerts Notification Popover */}
+        <div ref={alertsContainerRef} className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen(false);
+              setAlertsOpen((prev) => !prev);
+            }}
+            aria-expanded={alertsOpen}
+            aria-label={`Low stock notifications (${visibleLowStockCount} active alerts)`}
+            title="Low stock alerts"
+            className="relative w-[38px] h-[38px] flex items-center justify-center rounded-[10px] border border-[#E1E8F2] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-[#F6F9FE] dark:hover:bg-slate-700/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0"
+          >
+            <Bell className="w-4 h-4" />
+            {visibleLowStockCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono font-bold tabular-nums flex items-center justify-center shadow-xs">
+                {visibleLowStockCount > 99 ? '99+' : visibleLowStockCount}
+              </span>
+            )}
+          </button>
+
+          {alertsOpen && (
+            <div
+              role="dialog"
+              aria-label="Low stock alert notifications"
+              className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80 z-50 bg-white dark:bg-slate-900 border border-[#E1E8F2] dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden"
+            >
+              <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Low Stock Alerts
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {visibleLowStockCount} items in current warehouse scope
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAlertsOpen(false);
+                    onNavigate('low-stock-alerts');
+                  }}
+                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  View all
+                </button>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {visibleLowStockCount === 0 ? (
+                  <p className="px-4 py-6 text-xs text-center text-slate-500 dark:text-slate-400">
+                    All inventory levels in this scope are above reorder thresholds.
+                  </p>
+                ) : (
+                  lowStockItems.slice(0, 5).map((item) => {
+                    const status = getStockHealthStatus(item.availableStock, item.reorderLevel);
+                    return (
+                      <div
+                        key={`${item.warehouseId}-${item.id}`}
+                        className="px-4 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[#F6F9FE] dark:hover:bg-slate-800/60 transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {item.name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {item.warehouseCode} · {item.availableStock}/{item.reorderLevel} ({status})
+                          </p>
+                        </div>
+                        {onRestockProduct ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAlertsOpen(false);
+                              onRestockProduct(item.warehouseId, item.id);
+                            }}
+                            className="px-2 py-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 rounded-md shrink-0 transition-colors"
+                          >
+                            Restock
+                          </button>
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* User Profile Link */}
         <button
           type="button"
           onClick={() => onNavigate('settings')}
           aria-label={`Open settings for ${settings.managerName}`}
-          className="group flex items-center gap-2.5 pl-2 sm:pl-3 border-l border-slate-200 hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-md shrink-0"
+          className="group flex items-center gap-2 pl-1.5 sm:pl-2.5 border-l border-[#E1E8F2] dark:border-slate-800 hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-lg shrink-0"
         >
           {!imgError ? (
             <img
@@ -89,18 +506,18 @@ export function TopBar({ activePage, onOpenMobileMenu, onNavigate, settings }: T
               alt={settings.managerName}
               referrerPolicy="no-referrer"
               onError={() => setImgError(true)}
-              className="w-8 h-8 rounded-full object-cover border border-slate-200 ring-2 ring-transparent group-hover:ring-blue-100 transition-all shrink-0"
+              className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700 ring-2 ring-transparent group-hover:ring-blue-100 dark:group-hover:ring-blue-900 transition-all shrink-0"
             />
           ) : (
-            <div className="w-8 h-8 rounded-full bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-full bg-blue-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
               {initials || 'SJ'}
             </div>
           )}
-          <div className="hidden sm:block text-left">
-            <span className="block text-xs font-semibold text-slate-900 leading-tight whitespace-nowrap">
+          <div className="hidden 2xl:block text-left">
+            <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 leading-tight whitespace-nowrap">
               {settings.managerName}
             </span>
-            <span className="block text-xs text-slate-500 leading-tight whitespace-nowrap">
+            <span className="block text-[11px] text-slate-500 dark:text-slate-400 leading-tight whitespace-nowrap">
               {settings.managerRole}
             </span>
           </div>

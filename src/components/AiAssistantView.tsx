@@ -1,7 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Bot, Info, RotateCcw, Send, User } from 'lucide-react';
 import { motion } from 'motion/react';
-import { ChatMessage, Product, StockMovement } from '../types/inventory';
+import {
+  ChatMessage,
+  Product,
+  StockMovement,
+  Warehouse,
+  WarehouseStock,
+} from '../types/inventory';
 import { formatDateTime } from '../utils/formatters';
 import { generateDemoAssistantReply } from '../utils/inventoryLogic';
 import { PageHeader } from './PageHeader';
@@ -10,13 +16,17 @@ import ShapeGrid from './reactbits/ShapeGrid';
 interface AiAssistantViewProps {
   products: Product[];
   movements: StockMovement[];
+  warehouses: Warehouse[];
+  warehouseStocks: WarehouseStock[];
+  selectedWarehouseId: string;
+  isDark: boolean;
 }
 
 const SUGGESTED_QUESTIONS = [
+  'Compare stock across warehouses',
   'Which products are low in stock?',
   'How many notebooks are available?',
   'Summarize recent stock movements.',
-  'Which products need restocking?',
 ];
 
 function createInitialGreeting(): ChatMessage {
@@ -24,18 +34,27 @@ function createInitialGreeting(): ChatMessage {
     id: 'msg-welcome',
     role: 'assistant',
     content:
-      'Hello! This is the AI Inventory Assistant frontend interface. Ask a question about the campus stationery catalog or pick a suggested prompt below to preview simulated demo responses based on your current prototype stock.',
+      'Hello! This is the AI Inventory Assistant frontend interface. Ask a question about your multi-warehouse stock or pick a suggested prompt to preview simulated demo responses.',
     timestamp: new Date().toISOString(),
     isDemoResponse: true,
   };
 }
 
-export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
+export function AiAssistantView({
+  products,
+  movements,
+  warehouses,
+  warehouseStocks,
+  selectedWarehouseId,
+  isDark,
+}: AiAssistantViewProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => [createInitialGreeting()]);
   const [input, setInput] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
   const [pauseGrid, setPauseGrid] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedWarehouse = warehouses.find((w) => w.id === selectedWarehouseId) ?? null;
 
   useEffect(() => {
     const mqReduce = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -66,7 +85,14 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
       timestamp: now,
     };
 
-    const replyData = generateDemoAssistantReply(trimmed, products, movements);
+    const replyData = generateDemoAssistantReply(
+      trimmed,
+      products,
+      movements,
+      warehouses,
+      warehouseStocks,
+      selectedWarehouseId
+    );
     const assistantMsg: ChatMessage = {
       id: `assistant-${Date.now() + 1}`,
       role: 'assistant',
@@ -91,10 +117,14 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <PageHeader
+        contextLabel={
+          selectedWarehouse
+            ? `Scoped to ${selectedWarehouse.name} (${selectedWarehouse.code})`
+            : 'All Warehouses · Consolidated Assistant Context'
+        }
         title="AI Inventory Assistant"
-        subtitle="Conversational inventory lookup interface · Frontend prototype preview"
+        subtitle="Multi-warehouse conversational lookup interface · Frontend prototype preview"
         rightSlot={
           <button
             type="button"
@@ -102,7 +132,7 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
               setMessages([createInitialGreeting()]);
               setInputError(null);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Reset Conversation</span>
@@ -110,21 +140,19 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
         }
       />
 
-      {/* Explicit Demo Notice */}
-      <div className="bg-blue-50/70 border border-blue-200/80 rounded-xl px-4 py-3 flex items-start gap-3 text-sm text-slate-700">
-        <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+      <div className="bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-800/70 rounded-xl px-4 py-3 flex items-start gap-3 text-sm text-slate-700 dark:text-slate-300">
+        <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
         <div>
-          <span className="font-medium text-slate-900">
-            Demo Mode (Not Connected to Gemini API):
+          <span className="font-medium text-slate-900 dark:text-slate-100">
+            Demo Mode (Frontend Simulation):
           </span>{' '}
-          Responses below are deterministic simulated replies computed locally from the prototype
-          catalog and movement history. Live Gemini API integration is planned for Phase 2.
+          Responses are deterministic simulated replies computed locally from your multi-warehouse
+          sample dataset.
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        {/* Chat Workspace with tasteful light-mode React Bits ShapeGrid backdrop */}
-        <section className="relative overflow-hidden lg:col-span-2 min-w-0 w-full bg-white border border-slate-200/80 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col h-[520px] sm:h-[560px]">
+        <section className="relative overflow-hidden lg:col-span-2 min-w-0 w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col h-[520px] sm:h-[560px]">
           <div className="pointer-events-none absolute inset-0 z-0" aria-hidden="true">
             <ShapeGrid
               shape="square"
@@ -132,9 +160,9 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
               lineWidth={1}
               direction="diagonal"
               speed={0.2}
-              lineColor="rgba(148, 163, 184, 0.14)"
-              hoverColor="rgba(37, 99, 235, 0.25)"
-              hoverFillColor="rgba(37, 99, 235, 0.05)"
+              lineColor={isDark ? 'rgba(148, 163, 184, 0.1)' : 'rgba(148, 163, 184, 0.14)'}
+              hoverColor={isDark ? 'rgba(59, 130, 246, 0.32)' : 'rgba(37, 99, 235, 0.25)'}
+              hoverFillColor={isDark ? 'rgba(59, 130, 246, 0.08)' : 'rgba(37, 99, 235, 0.05)'}
               fillOpacity={0.6}
               glow={0}
               fade={0.35}
@@ -145,20 +173,25 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
             />
           </div>
 
-          <div className="relative z-10 px-4 sm:px-5 py-3.5 border-b border-slate-200/80 bg-white/90 backdrop-blur-xs flex items-center justify-between gap-2">
+          <div className="relative z-10 px-4 sm:px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xs flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-[#0B1220] text-white flex items-center justify-center shrink-0 shadow-xs">
                 <Bot className="w-4 h-4 text-blue-400" />
               </div>
               <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-slate-900 truncate">Inventory Assistant</h3>
-                <p className="text-xs text-slate-500 truncate">Simulated demo responses</p>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  Inventory Assistant
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {selectedWarehouse ? selectedWarehouse.name : 'All Warehouses'}
+                </p>
               </div>
             </div>
-            <span className="text-xs font-mono text-slate-500 whitespace-nowrap shrink-0">Prototype UI</span>
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+              Prototype UI
+            </span>
           </div>
 
-          {/* Conversation Area */}
           <div className="relative z-10 flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
             {messages.map((msg) => {
               const isUser = msg.role === 'user';
@@ -171,8 +204,8 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
                   className={`flex gap-2.5 sm:gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
                 >
                   {!isUser && (
-                    <div className="w-8 h-8 rounded-lg bg-white border border-slate-200 shadow-2xs flex items-center justify-center shrink-0 mt-0.5">
-                      <Bot className="w-4 h-4 text-slate-700" />
+                    <div className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs flex items-center justify-center shrink-0 mt-0.5">
+                      <Bot className="w-4 h-4 text-slate-700 dark:text-slate-300" />
                     </div>
                   )}
 
@@ -180,18 +213,20 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
                     className={`max-w-[85%] min-w-0 rounded-xl px-3.5 sm:px-4 py-3 text-sm ${
                       isUser
                         ? 'bg-blue-600 text-white shadow-[0_2px_8px_rgba(37,99,235,0.22)]'
-                        : 'bg-slate-50/95 border border-slate-200/70 text-slate-800 shadow-2xs'
+                        : 'bg-slate-50/95 dark:bg-slate-800/95 border border-slate-200/70 dark:border-slate-700 text-slate-800 dark:text-slate-200 shadow-2xs'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 mb-1.5 text-xs">
                       <span
-                        className={`font-medium ${isUser ? 'text-blue-100' : 'text-slate-600'}`}
+                        className={`font-medium ${
+                          isUser ? 'text-blue-100' : 'text-slate-600 dark:text-slate-400'
+                        }`}
                       >
                         {isUser ? 'You' : 'Demo Response · Simulated Assistant'}
                       </span>
                       <span
                         className={`font-mono tabular-nums ${
-                          isUser ? 'text-blue-100' : 'text-slate-400'
+                          isUser ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
                         }`}
                       >
                         {formatDateTime(msg.timestamp)}
@@ -201,11 +236,13 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
                     <p className="whitespace-pre-line leading-relaxed break-words">{msg.content}</p>
 
                     {msg.highlights && msg.highlights.length > 0 && (
-                      <div className="mt-3 pt-3 border-t border-slate-200/80 grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-700 grid grid-cols-2 sm:grid-cols-3 gap-3">
                         {msg.highlights.map((h) => (
                           <div key={h.label} className="min-w-0">
-                            <div className="text-[11px] text-slate-500">{h.label}</div>
-                            <div className="text-sm font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {h.label}
+                            </div>
+                            <div className="text-sm font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                               {h.value}
                             </div>
                           </div>
@@ -215,8 +252,8 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
                   </div>
 
                   {isUser && (
-                    <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center shrink-0 mt-0.5">
-                      <User className="w-4 h-4 text-blue-700" />
+                    <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 flex items-center justify-center shrink-0 mt-0.5">
+                      <User className="w-4 h-4 text-blue-700 dark:text-blue-300" />
                     </div>
                   )}
                 </motion.div>
@@ -225,10 +262,9 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Chat Input Form */}
           <form
             onSubmit={handleSubmit}
-            className="relative z-10 p-3 sm:p-4 border-t border-slate-200/80 bg-slate-50/95 backdrop-blur-xs"
+            className="relative z-10 p-3 sm:p-4 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-xs"
           >
             <div className="flex items-center gap-2 sm:gap-2.5">
               <label htmlFor="assistant-chat-input" className="sr-only">
@@ -242,9 +278,9 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
                   setInput(e.target.value);
                   if (inputError) setInputError(null);
                 }}
-                placeholder="Ask about low-stock items, notebooks, or movements..."
-                className={`flex-1 min-w-0 px-3 sm:px-3.5 py-2.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
-                  inputError ? 'border-red-500' : 'border-slate-300'
+                placeholder="Ask about warehouses, low-stock items, or movements..."
+                className={`flex-1 min-w-0 px-3 sm:px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  inputError ? 'border-red-500' : 'border-slate-300 dark:border-slate-700'
                 }`}
               />
               <button
@@ -255,18 +291,17 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
                 <span>Send</span>
               </button>
             </div>
-            {inputError && <p className="mt-1.5 text-xs text-red-600">{inputError}</p>}
+            {inputError && <p className="mt-1.5 text-xs text-red-600 dark:text-red-400">{inputError}</p>}
           </form>
         </section>
 
-        {/* Suggested Questions Panel */}
-        <aside className="bg-white border border-slate-200/80 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 space-y-4">
+        <aside className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 space-y-4">
           <div>
-            <h3 className="font-display text-base font-semibold text-slate-900">
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
               Suggested Questions
             </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Click any prompt to generate a simulated response from the current sample inventory.
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Click any prompt to query your multi-warehouse sample inventory.
             </p>
           </div>
 
@@ -276,7 +311,7 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
                 key={question}
                 type="button"
                 onClick={() => sendPrompt(question)}
-                className="group w-full flex items-center justify-between gap-2 text-left px-3.5 py-2.5 text-sm text-slate-700 bg-slate-50/80 hover:bg-blue-50/80 hover:text-blue-700 border border-slate-200/80 hover:border-blue-200 rounded-xl transition-all duration-150"
+                className="group w-full flex items-center justify-between gap-2 text-left px-3.5 py-2.5 text-sm text-slate-700 dark:text-slate-200 bg-slate-50/80 dark:bg-slate-800/70 hover:bg-blue-50/80 dark:hover:bg-blue-950/50 hover:text-blue-700 dark:hover:text-blue-300 border border-slate-200/80 dark:border-slate-700 hover:border-blue-200 dark:hover:border-blue-800 rounded-xl transition-all duration-150"
               >
                 <span>{question}</span>
                 <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-blue-600" />
@@ -284,11 +319,13 @@ export function AiAssistantView({ products, movements }: AiAssistantViewProps) {
             ))}
           </div>
 
-          <div className="pt-4 border-t border-slate-200/80 text-xs text-slate-500 space-y-1.5">
-            <p className="font-medium text-slate-700">Phase 2 Integration Plan</p>
+          <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
+            <p className="font-medium text-slate-700 dark:text-slate-300">
+              Multi-Warehouse Scope
+            </p>
             <p className="leading-relaxed">
-              In the backend phase, queries will route through a server-side Gemini endpoint paired
-              with live Supabase stock tables.
+              Switch the Global Warehouse Selector in the top header to narrow AI Assistant replies
+              to a single warehouse or compare all active locations.
             </p>
           </div>
         </aside>
