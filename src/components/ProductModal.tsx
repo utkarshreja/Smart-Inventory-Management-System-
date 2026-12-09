@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { AlertCircle, Lock, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { PRODUCT_CATEGORIES } from '../data/sampleData';
 import {
   Product,
   ProductCategory,
   ProductFormValues,
+  UserRole,
   Warehouse,
   WarehouseStock,
 } from '../types/inventory';
@@ -19,8 +20,10 @@ interface ProductModalProps {
   warehouses: Warehouse[];
   warehouseStocks: WarehouseStock[];
   selectedWarehouseId: string;
+  currencySymbol?: string;
+  userRole: UserRole;
   onClose: () => void;
-  onSave: (values: ProductFormValues, editingId?: string) => void;
+  onSave: (values: ProductFormValues, editingId?: string) => Promise<void>;
 }
 
 const EMPTY_FORM: ProductFormValues = {
@@ -29,7 +32,9 @@ const EMPTY_FORM: ProductFormValues = {
   category: 'Notebooks & Paper',
   reorderLevel: 15,
   availableStock: 0,
-  unitPrice: 0,
+  sellingPrice: 0,
+  purchaseCost: null,
+  costConfirmed: false,
   supplier: '',
   warehouseId: '',
 };
@@ -42,9 +47,12 @@ export function ProductModal({
   warehouses,
   warehouseStocks,
   selectedWarehouseId,
+  currencySymbol = '₹',
+  userRole,
   onClose,
   onSave,
 }: ProductModalProps) {
+  const isAdmin = userRole === 'admin';
   const activeWarehouses = useMemo(
     () => warehouses.filter((w) => w.status === 'Active'),
     [warehouses]
@@ -54,14 +62,20 @@ export function ProductModal({
   const [targetWarehouseId, setTargetWarehouseId] = useState<string>('');
   const [reorderInput, setReorderInput] = useState('15');
   const [stockInput, setStockInput] = useState('0');
-  const [priceInput, setPriceInput] = useState('4.50');
+  const [sellingPriceInput, setSellingPriceInput] = useState('100.00');
+  const [purchaseCostInput, setPurchaseCostInput] = useState('');
+  const [costConfirmed, setCostConfirmed] = useState(false);
   const [errors, setErrors] = useState<ProductValidationErrors>({});
   const [submitted, setSubmitted] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setErrors({});
     setSubmitted(false);
+    setSaving(false);
+    setSubmitError(null);
 
     const defaultWh =
       editingWarehouseId && activeWarehouses.some((w) => w.id === editingWarehouseId)
@@ -77,7 +91,7 @@ export function ProductModal({
       const whRec = warehouseStocks.find(
         (ws) => ws.warehouseId === defaultWh && ws.productId === editingProduct.id
       );
-      const stockVal = whRec ? whRec.availableStock : editingProduct.availableStock;
+      const stockVal = whRec ? whRec.availableStock : 0;
       const reorderVal = whRec ? whRec.reorderLevel : editingProduct.reorderLevel;
 
       setValues({
@@ -86,31 +100,54 @@ export function ProductModal({
         category: editingProduct.category,
         reorderLevel: reorderVal,
         availableStock: stockVal,
-        unitPrice: editingProduct.unitPrice,
+        sellingPrice: editingProduct.sellingPrice,
+        purchaseCost: editingProduct.purchaseCost,
+        costConfirmed: editingProduct.costConfirmed,
         supplier: editingProduct.supplier,
         warehouseId: defaultWh,
       });
       setReorderInput(String(reorderVal));
       setStockInput(String(stockVal));
-      setPriceInput(String(editingProduct.unitPrice));
+      setSellingPriceInput(String(editingProduct.sellingPrice));
+      setPurchaseCostInput(
+        editingProduct.purchaseCost !== null ? String(editingProduct.purchaseCost) : ''
+      );
+      setCostConfirmed(editingProduct.costConfirmed);
     } else {
       setValues({ ...EMPTY_FORM, warehouseId: defaultWh });
       setReorderInput('15');
       setStockInput('0');
-      setPriceInput('4.50');
+      setSellingPriceInput('100.00');
+      setPurchaseCostInput('');
+      setCostConfirmed(false);
     }
-  }, [isOpen, editingProduct, editingWarehouseId, selectedWarehouseId, activeWarehouses, warehouseStocks]);
+  }, [
+    isOpen,
+    editingProduct,
+    editingWarehouseId,
+    selectedWarehouseId,
+    activeWarehouses,
+    warehouseStocks,
+  ]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !saving) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, saving]);
 
   if (!isOpen) return null;
+
+  const hasExistingAllocation = Boolean(
+    editingProduct &&
+      targetWarehouseId &&
+      warehouseStocks.some(
+        (ws) => ws.warehouseId === targetWarehouseId && ws.productId === editingProduct.id
+      )
+  );
 
   const handleWarehouseSelect = (nextWhId: string) => {
     setTargetWarehouseId(nextWhId);
@@ -123,17 +160,31 @@ export function ProductModal({
     }
   };
 
-  const parseNumericValues = (): ProductFormValues => ({
-    ...values,
-    warehouseId: targetWarehouseId,
-    reorderLevel: reorderInput.trim() === '' ? Number.NaN : Number(reorderInput),
-    availableStock: stockInput.trim() === '' ? Number.NaN : Number(stockInput),
-    unitPrice: priceInput.trim() === '' ? Number.NaN : Number(priceInput),
-  });
+  const parseNumericValues = (): ProductFormValues => {
+    const parsedCost = !isAdmin
+      ? editingProduct?.purchaseCost ?? null
+      : purchaseCostInput.trim() === ''
+        ? null
+        : Number(purchaseCostInput);
 
-  const handleSubmit = (e: React.FormEvent) => {
+    const parsedConfirmed = !isAdmin ? editingProduct?.costConfirmed ?? false : costConfirmed;
+
+    return {
+      ...values,
+      warehouseId: targetWarehouseId,
+      reorderLevel: reorderInput.trim() === '' ? Number.NaN : Number(reorderInput),
+      availableStock: stockInput.trim() === '' ? Number.NaN : Number(stockInput),
+      sellingPrice: sellingPriceInput.trim() === '' ? Number.NaN : Number(sellingPriceInput),
+      purchaseCost: parsedCost,
+      costConfirmed: parsedConfirmed,
+    };
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) return;
     setSubmitted(true);
+    setSubmitError(null);
 
     const parsed = parseNumericValues();
     const validationErrors = validateProductForm(
@@ -147,16 +198,24 @@ export function ProductModal({
       return;
     }
 
-    onSave(
-      {
-        ...parsed,
-        warehouseId: targetWarehouseId,
-        name: parsed.name.trim(),
-        sku: parsed.sku.trim().toUpperCase(),
-        supplier: parsed.supplier.trim(),
-      },
-      editingProduct?.id
-    );
+    setSaving(true);
+    try {
+      await onSave(
+        {
+          ...parsed,
+          warehouseId: targetWarehouseId,
+          name: parsed.name.trim(),
+          sku: parsed.sku.trim().toUpperCase(),
+          supplier: parsed.supplier.trim(),
+        },
+        editingProduct?.id
+      );
+      onClose();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Unable to save product.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -181,20 +240,31 @@ export function ProductModal({
               {editingProduct ? 'Edit Product & Warehouse Allocation' : 'Add New Product'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Catalog details & warehouse-level stock allocation
+              Catalog details, purchase cost verification, and audited warehouse stock allocation
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
+            disabled={saving}
             aria-label="Close product dialog"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} noValidate className="p-6 space-y-4">
+          {submitError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-200 flex items-start gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400 mt-0.5" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="product-warehouse"
@@ -234,10 +304,8 @@ export function ProductModal({
                   setErrors(
                     validateProductForm(
                       {
-                        ...next,
-                        reorderLevel: Number(reorderInput),
-                        availableStock: Number(stockInput),
-                        unitPrice: Number(priceInput),
+                        ...parseNumericValues(),
+                        name: e.target.value,
                       },
                       existingProducts,
                       editingProduct?.id
@@ -304,7 +372,7 @@ export function ProductModal({
                 htmlFor="product-stock"
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
               >
-                Warehouse Stock
+                {hasExistingAllocation ? 'Current Stock' : 'Opening Stock'}
               </label>
               <input
                 id="product-stock"
@@ -312,15 +380,23 @@ export function ProductModal({
                 min={0}
                 step={1}
                 value={stockInput}
+                readOnly={hasExistingAllocation}
+                disabled={hasExistingAllocation}
                 onChange={(e) => setStockInput(e.target.value)}
-                className={`w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                className={`w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 dark:disabled:bg-slate-800/60 disabled:text-slate-500 ${
                   errors.availableStock ? 'border-red-500' : 'border-slate-300 dark:border-slate-700'
                 }`}
               />
-              {errors.availableStock && (
-                <p className="mt-1 text-xs text-red-600 dark:text-red-400">
-                  {errors.availableStock}
+              {hasExistingAllocation ? (
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Use Stock Movement to change on-hand balance.
                 </p>
+              ) : (
+                errors.availableStock && (
+                  <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                    {errors.availableStock}
+                  </p>
+                )
               )}
             </div>
 
@@ -354,23 +430,100 @@ export function ProductModal({
                 htmlFor="product-price"
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
               >
-                Unit Price ($)
+                Selling Price ({currencySymbol})
               </label>
               <input
                 id="product-price"
                 type="number"
                 min={0}
                 step="0.01"
-                value={priceInput}
-                onChange={(e) => setPriceInput(e.target.value)}
+                value={sellingPriceInput}
+                onChange={(e) => setSellingPriceInput(e.target.value)}
                 className={`w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
-                  errors.unitPrice ? 'border-red-500' : 'border-slate-300 dark:border-slate-700'
+                  errors.sellingPrice ? 'border-red-500' : 'border-slate-300 dark:border-slate-700'
                 }`}
               />
-              {errors.unitPrice && (
-                <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.unitPrice}</p>
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Catalog selling price
+              </p>
+              {errors.sellingPrice && (
+                <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.sellingPrice}</p>
               )}
             </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
+            {!isAdmin ? (
+              <div className="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+                <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold text-slate-800 dark:text-slate-100">
+                    Purchase Cost (Admin-Only):
+                  </span>{' '}
+                  Restricted at the PostgreSQL database level via Row Level Security.
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="product-purchase-cost"
+                    className="block text-sm font-medium text-slate-800 dark:text-slate-200"
+                  >
+                    Purchase Cost ({currencySymbol})
+                  </label>
+                  <span
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded-md ${
+                      costConfirmed
+                        ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    {costConfirmed ? 'Confirmed' : 'Unconfirmed'}
+                  </span>
+                </div>
+
+                <input
+                  id="product-purchase-cost"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={purchaseCostInput}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setPurchaseCostInput(nextVal);
+                    if (nextVal.trim() === '') {
+                      setCostConfirmed(false);
+                    }
+                  }}
+                  placeholder="Leave blank if unconfirmed"
+                  className={`w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                    errors.purchaseCost ? 'border-red-500' : 'border-slate-300 dark:border-slate-700'
+                  }`}
+                />
+
+                <label
+                  htmlFor="product-cost-confirmed"
+                  className="flex items-start gap-2 cursor-pointer text-xs text-slate-700 dark:text-slate-300"
+                >
+                  <input
+                    id="product-cost-confirmed"
+                    type="checkbox"
+                    checked={costConfirmed}
+                    onChange={(e) => setCostConfirmed(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span>
+                    Confirm purchase cost for <strong>Total Stock Value</strong> valuation (saved
+                    to Admin-only `product_costs` table)
+                  </span>
+                </label>
+
+                {errors.purchaseCost && (
+                  <p className="text-xs text-red-600 dark:text-red-400">{errors.purchaseCost}</p>
+                )}
+              </>
+            )}
           </div>
 
           <div>
@@ -399,16 +552,20 @@ export function ProductModal({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              disabled={saving}
+              className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
             >
               Cancel
             </button>
-            <button
-              type="submit"
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-            >
-              {editingProduct ? 'Save Changes' : 'Add Product'}
-            </button>
+            {isAdmin && (
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:opacity-60"
+              >
+                {saving ? 'Saving...' : editingProduct ? 'Save Changes' : 'Add Product'}
+              </button>
+            )}
           </div>
         </form>
       </motion.div>

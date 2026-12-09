@@ -11,12 +11,15 @@ import {
   Product,
   StockMovement,
   StockTransfer,
+  StockValuationSummary,
   StoreSettings,
+  UserRole,
   Warehouse,
   WarehouseStock,
 } from '../types/inventory';
 import { formatCurrency, formatDateTime } from '../utils/formatters';
 import {
+  computeStockValuation,
   computeWarehouseSummaries,
   resolveWarehouseProductItems,
 } from '../utils/inventoryLogic';
@@ -30,8 +33,10 @@ interface ReportsViewProps {
   warehouseStocks: WarehouseStock[];
   movements: StockMovement[];
   transfers: StockTransfer[];
+  valuationSummary?: StockValuationSummary | null;
   settings: StoreSettings;
   selectedWarehouseId: string;
+  userRole: UserRole;
   onSelectWarehouse: (warehouseId: string) => void;
   isDark: boolean;
 }
@@ -44,27 +49,46 @@ export function ReportsView({
   warehouseStocks,
   movements,
   transfers,
+  valuationSummary,
   settings,
   selectedWarehouseId,
+  userRole,
   onSelectWarehouse,
   isDark,
 }: ReportsViewProps) {
-  const [warehouseFilter, setWarehouseFilter] = useState<string>(selectedWarehouseId);
-  const [datePreset, setDatePreset] = useState<DateRangePreset>('ALL');
-  const [fromDate, setFromDate] = useState('2026-12-01');
-  const [toDate, setToDate] = useState('2026-12-09');
-
-  useEffect(() => {
-    setWarehouseFilter(selectedWarehouseId);
-  }, [selectedWarehouseId]);
-
+  const isAdmin = userRole === 'admin';
   const activeWarehouses = useMemo(
     () => warehouses.filter((w) => w.status === 'Active'),
     [warehouses]
   );
 
+  const allowAllOption = isAdmin || activeWarehouses.length > 1;
+  const [warehouseFilter, setWarehouseFilter] = useState<string>(
+    selectedWarehouseId === 'ALL' && !allowAllOption
+      ? activeWarehouses[0]?.id ?? 'ALL'
+      : selectedWarehouseId
+  );
+  const [datePreset, setDatePreset] = useState<DateRangePreset>('ALL');
+
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const thirtyDaysAgoIso = useMemo(() => {
+    const d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    return d.toISOString().slice(0, 10);
+  }, []);
+
+  const [fromDate, setFromDate] = useState(thirtyDaysAgoIso);
+  const [toDate, setToDate] = useState(todayIso);
+
+  useEffect(() => {
+    if (selectedWarehouseId === 'ALL' && !allowAllOption) {
+      setWarehouseFilter(activeWarehouses[0]?.id ?? 'ALL');
+    } else {
+      setWarehouseFilter(selectedWarehouseId);
+    }
+  }, [selectedWarehouseId, allowAllOption, activeWarehouses]);
+
   const filteredMovements = useMemo(() => {
-    const anchorMs = new Date('2026-12-08T23:59:59Z').getTime();
+    const anchorMs = Date.now();
     return movements.filter((m) => {
       if (warehouseFilter !== 'ALL' && m.warehouseId !== warehouseFilter) return false;
       const dateStr = m.createdAt.slice(0, 10);
@@ -85,7 +109,7 @@ export function ReportsView({
   }, [movements, warehouseFilter, datePreset, fromDate, toDate]);
 
   const filteredTransfers = useMemo(() => {
-    const anchorMs = new Date('2026-12-08T23:59:59Z').getTime();
+    const anchorMs = Date.now();
     return transfers.filter((t) => {
       if (
         warehouseFilter !== 'ALL' &&
@@ -136,10 +160,16 @@ export function ReportsView({
   const totalOut = filteredMovements
     .filter((m) => m.type === 'OUT')
     .reduce((sum, m) => sum + m.quantity, 0);
-  const totalInventoryValue = scopedItems.reduce(
-    (sum, item) => sum + item.availableStock * item.unitPrice,
-    0
-  );
+
+  const valuation = useMemo(() => {
+    if (warehouseFilter === 'ALL' && valuationSummary) {
+      return valuationSummary;
+    }
+    return computeStockValuation(
+      scopedItems,
+      warehouseFilter === 'ALL' ? products : undefined
+    );
+  }, [warehouseFilter, valuationSummary, scopedItems, products]);
 
   const maxWhUnits = Math.max(1, ...warehouseSummaries.map((s) => s.totalStockUnits));
   const maxFlowUnits = Math.max(
@@ -159,7 +189,7 @@ export function ReportsView({
         subtitle="Cross-warehouse stock distribution, Stock IN vs OUT flow, low-stock comparisons, and transfer audit metrics."
         rightSlot={
           <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            Frontend demo analytics · {filteredMovements.length} movements matched
+            Live analytics · {filteredMovements.length} movements matched
           </span>
         }
       />
@@ -178,9 +208,12 @@ export function ReportsView({
               id="reports-warehouse-filter"
               value={warehouseFilter}
               onChange={(e) => handleWarehouseChange(e.target.value)}
-              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-1.5 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              disabled={!isAdmin && activeWarehouses.length <= 1}
+              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-1.5 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-75"
             >
-              <option value="ALL">All Active Warehouses ({activeWarehouses.length})</option>
+              {allowAllOption && (
+                <option value="ALL">All Active Warehouses ({activeWarehouses.length})</option>
+              )}
               {activeWarehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name} ({w.code})
@@ -263,7 +296,12 @@ export function ReportsView({
             <CountUp to={totalUnits} trigger="load" duration={0.8} separator="," />
           </div>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            Estimated value {formatCurrency(totalInventoryValue, settings.currencySymbol)}
+            {!isAdmin
+              ? 'Stock valuation is restricted to Administrators'
+              : `Confirmed value ${formatCurrency(
+                  valuation.totalConfirmedValue,
+                  settings.currencySymbol
+                )} (${valuation.confirmedSkuCount}/${valuation.totalSkuCount} SKUs confirmed)`}
           </p>
         </SpotlightCard>
 
@@ -323,14 +361,16 @@ export function ReportsView({
             <CountUp to={filteredTransfers.length} trigger="load" duration={0.7} />
           </div>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            {filteredTransfers.reduce((sum, t) => sum + t.quantity, 0)} total units transferred
+            {filteredTransfers
+              .filter((t) => t.status === 'approved')
+              .reduce((sum, t) => sum + t.quantity, 0)}{' '}
+            approved units transferred
           </p>
         </SpotlightCard>
       </section>
 
       {/* Responsive Charts Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        {/* Warehouse-Wise Inventory Distribution */}
         <section className="min-w-0 w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl p-5 sm:p-6 overflow-hidden space-y-5">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -368,7 +408,6 @@ export function ReportsView({
           </div>
         </section>
 
-        {/* Warehouse Stock IN vs OUT Comparison Chart */}
         <section className="min-w-0 w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl p-5 sm:p-6 overflow-hidden space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -393,8 +432,12 @@ export function ReportsView({
 
           <div className="space-y-4">
             {warehouseSummaries.map((s) => {
-              const inPct = s.stockInUnits > 0 ? Math.max(6, Math.round((s.stockInUnits / maxFlowUnits) * 100)) : 0;
-              const outPct = s.stockOutUnits > 0 ? Math.max(6, Math.round((s.stockOutUnits / maxFlowUnits) * 100)) : 0;
+              const inPct =
+                s.stockInUnits > 0 ? Math.max(6, Math.round((s.stockInUnits / maxFlowUnits) * 100)) : 0;
+              const outPct =
+                s.stockOutUnits > 0
+                  ? Math.max(6, Math.round((s.stockOutUnits / maxFlowUnits) * 100))
+                  : 0;
               return (
                 <div key={s.warehouse.id} className="space-y-1.5 min-w-0">
                   <div className="flex items-center justify-between gap-2 text-xs">
@@ -405,8 +448,7 @@ export function ReportsView({
                       <span className="text-blue-600 dark:text-blue-400 font-semibold">
                         +{s.stockInUnits}
                       </span>{' '}
-                      /{' '}
-                      <span className="font-semibold">-{s.stockOutUnits}</span>
+                      / <span className="font-semibold">-{s.stockOutUnits}</span>
                     </span>
                   </div>
                   <div className="space-y-1">
@@ -517,7 +559,7 @@ export function ReportsView({
           <table className="w-full min-w-[740px] text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 text-xs font-medium text-slate-500 dark:text-slate-400">
-                <th className="py-3 px-4 sm:px-6">Transfer ID</th>
+                <th className="py-3 px-4 sm:px-6">Reference</th>
                 <th className="py-3 px-4">Product</th>
                 <th className="py-3 px-4">Route</th>
                 <th className="py-3 px-4 text-right">Quantity</th>
@@ -542,7 +584,7 @@ export function ReportsView({
                     className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
                   >
                     <td className="py-3 px-4 sm:px-6 font-mono text-xs font-semibold text-blue-600 dark:text-blue-400">
-                      {trf.id}
+                      {trf.reference}
                     </td>
                     <td className="py-3 px-4">
                       <div className="font-medium text-slate-900 dark:text-slate-100">
@@ -558,8 +600,22 @@ export function ReportsView({
                     <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
                       {trf.quantity}
                     </td>
-                    <td className="py-3 px-4 text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                      {trf.status}
+                    <td className="py-3 px-4 text-xs font-medium whitespace-nowrap">
+                      <span
+                        className={
+                          trf.status === 'approved'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : trf.status === 'rejected'
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                        }
+                      >
+                        {trf.status === 'approved'
+                          ? 'Approved'
+                          : trf.status === 'rejected'
+                            ? 'Rejected'
+                            : 'Pending'}
+                      </span>
                     </td>
                     <td className="py-3 px-4 sm:px-6 text-right font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       {formatDateTime(trf.createdAt)}

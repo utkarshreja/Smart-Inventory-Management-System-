@@ -19,9 +19,13 @@ export function formatShortDate(isoString: string): string {
   }).format(date);
 }
 
-export function formatCurrency(amount: number, symbol = '$'): string {
-  return `${symbol}${amount.toLocaleString('en-US', {
+export function formatCurrency(amount: number, symbol = '₹'): string {
+  return `${symbol}${amount.toLocaleString('en-IN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+export function formatIndianNumber(value: number): string {
+  return value.toLocaleString('en-IN');
 }

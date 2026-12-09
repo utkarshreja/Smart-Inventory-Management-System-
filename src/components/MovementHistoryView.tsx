@@ -7,7 +7,13 @@ import {
   History,
   Search,
 } from 'lucide-react';
-import { MovementType, StockMovement, StoreSettings, Warehouse } from '../types/inventory';
+import {
+  MovementType,
+  StockMovement,
+  StoreSettings,
+  UserRole,
+  Warehouse,
+} from '../types/inventory';
 import { formatDateTime } from '../utils/formatters';
 import { filterMovements } from '../utils/inventoryLogic';
 import { PageHeader } from './PageHeader';
@@ -17,6 +23,7 @@ interface MovementHistoryViewProps {
   warehouses: Warehouse[];
   settings: StoreSettings;
   selectedWarehouseId: string;
+  userRole: UserRole;
   onSelectWarehouse: (warehouseId: string) => void;
 }
 
@@ -25,12 +32,14 @@ export function MovementHistoryView({
   warehouses,
   settings,
   selectedWarehouseId,
+  userRole,
   onSelectWarehouse,
 }: MovementHistoryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<MovementType | 'ALL'>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Completed' | 'Needs Review'>('ALL');
 
+  const isAdmin = userRole === 'admin';
   const activeWarehouses = useMemo(
     () => warehouses.filter((w) => w.status === 'Active'),
     [warehouses]
@@ -41,12 +50,15 @@ export function MovementHistoryView({
     [warehouses, selectedWarehouseId]
   );
 
+  const allowAllOption = isAdmin || activeWarehouses.length > 1;
+  const isAllMode = (selectedWarehouseId === 'ALL' && allowAllOption) || !selectedWarehouse;
+
   const warehouseScopedTotal = useMemo(
     () =>
-      selectedWarehouseId === 'ALL'
+      isAllMode
         ? movements.length
         : movements.filter((m) => m.warehouseId === selectedWarehouseId).length,
-    [movements, selectedWarehouseId]
+    [movements, isAllMode, selectedWarehouseId]
   );
 
   const filteredMovements = useMemo(
@@ -56,9 +68,9 @@ export function MovementHistoryView({
         searchQuery,
         typeFilter,
         statusFilter,
-        selectedWarehouseId
+        isAllMode ? 'ALL' : selectedWarehouseId
       ),
-    [movements, searchQuery, typeFilter, statusFilter, selectedWarehouseId]
+    [movements, searchQuery, typeFilter, statusFilter, isAllMode, selectedWarehouseId]
   );
 
   const rowPad = settings.compactTableDensity ? 'py-2' : 'py-3.5';
@@ -67,12 +79,12 @@ export function MovementHistoryView({
     <div className="space-y-6">
       <PageHeader
         contextLabel={
-          selectedWarehouseId === 'ALL' || !selectedWarehouse
-            ? 'All Warehouses · Combined Audit Trail'
+          isAllMode
+            ? 'Accessible Warehouses · Combined Audit Trail'
             : `${selectedWarehouse.name} (${selectedWarehouse.code})`
         }
         title="Movement History"
-        subtitle="Audit trail of Stock IN receipts, Stock OUT issues, and inter-warehouse transfers."
+        subtitle="Audit trail of Stock IN receipts, Stock OUT issues, opening allocations, and inter-warehouse transfers."
         rightSlot={
           <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             {warehouseScopedTotal} movements in scope
@@ -104,11 +116,12 @@ export function MovementHistoryView({
             </label>
             <select
               id="history-warehouse-filter"
-              value={selectedWarehouseId}
+              value={isAllMode ? 'ALL' : selectedWarehouseId}
               onChange={(e) => onSelectWarehouse(e.target.value)}
-              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              disabled={!isAdmin && activeWarehouses.length <= 1}
+              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-75"
             >
-              <option value="ALL">All Warehouses</option>
+              {allowAllOption && <option value="ALL">All Warehouses</option>}
               {activeWarehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name} ({w.code})
@@ -168,14 +181,14 @@ export function MovementHistoryView({
           {(searchQuery ||
             typeFilter !== 'ALL' ||
             statusFilter !== 'ALL' ||
-            selectedWarehouseId !== 'ALL') && (
+            (allowAllOption && !isAllMode)) && (
             <button
               type="button"
               onClick={() => {
                 setSearchQuery('');
                 setTypeFilter('ALL');
                 setStatusFilter('ALL');
-                onSelectWarehouse('ALL');
+                if (allowAllOption) onSelectWarehouse('ALL');
               }}
               className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
             >

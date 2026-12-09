@@ -9,6 +9,8 @@ import {
   Boxes,
   Building2,
   History,
+  IndianRupee,
+  Lock,
   Package,
   Plus,
 } from 'lucide-react';
@@ -17,12 +19,15 @@ import {
   NavigationPage,
   Product,
   StockMovement,
+  StockValuationSummary,
+  UserRole,
   Warehouse,
   WarehouseStock,
 } from '../types/inventory';
-import { formatDateTime } from '../utils/formatters';
+import { formatCurrency, formatDateTime } from '../utils/formatters';
 import {
   buildActivityChartSeries,
+  computeStockValuation,
   computeWarehouseSummaries,
   getLowStockProducts,
   getStockHealthStatus,
@@ -38,7 +43,10 @@ interface DashboardViewProps {
   warehouseStocks: WarehouseStock[];
   movements: StockMovement[];
   metrics: DashboardMetrics;
+  valuationSummary?: StockValuationSummary | null;
   selectedWarehouseId: string;
+  currencySymbol?: string;
+  userRole: UserRole;
   isDark: boolean;
   onSelectWarehouse: (warehouseId: string) => void;
   onNavigate: (page: NavigationPage) => void;
@@ -52,7 +60,10 @@ export function DashboardView({
   warehouseStocks,
   movements,
   metrics,
+  valuationSummary,
   selectedWarehouseId,
+  currencySymbol = '₹',
+  userRole,
   isDark,
   onSelectWarehouse,
   onNavigate,
@@ -60,6 +71,7 @@ export function DashboardView({
   onRestockProduct,
 }: DashboardViewProps) {
   const [hoveredDay, setHoveredDay] = useState<string | null>(null);
+  const isAdmin = userRole === 'admin';
 
   const activeWarehouses = useMemo(
     () => warehouses.filter((w) => w.status === 'Active'),
@@ -110,6 +122,13 @@ export function DashboardView({
     [scopedMovements]
   );
 
+  const valuation = useMemo(() => {
+    if (isAllMode && valuationSummary) {
+      return valuationSummary;
+    }
+    return computeStockValuation(scopedItems, isAllMode ? products : undefined);
+  }, [isAllMode, valuationSummary, scopedItems, products]);
+
   const maxActivityValue = useMemo(() => {
     const maxVal = activitySeries.reduce(
       (max, pt) => Math.max(max, pt.stockIn, pt.stockOut),
@@ -140,25 +159,37 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
       <PageHeader
         contextLabel={
           isAllMode
-            ? `All Warehouses · ${metrics.activeWarehousesCount} Active Locations`
+            ? `All Accessible Warehouses · ${activeWarehouses.length} Active`
             : `${selectedWarehouse.code} · ${selectedWarehouse.location}`
         }
         title={isAllMode ? 'Consolidated Network Overview' : selectedWarehouse.name}
         subtitle={
           isAllMode
-            ? 'Combined multi-warehouse stationery inventory, stock distribution, and recent activity across all locations.'
+            ? 'Live multi-warehouse inventory, stock distribution, and recent movements synced with Supabase.'
             : `Isolated warehouse metrics, shelf stock alerts, and movements strictly for ${selectedWarehouse.name}.`
         }
         rightSlot={
           <p className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            Frontend demo · Sample multi-warehouse dataset
+            {isAdmin ? 'Admin Role · Full Network' : 'Warehouse Staff · RLS Scoped'}
           </p>
         }
       />
+
+      {activeWarehouses.length === 0 && (
+        <div
+          role="status"
+          className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-4 text-sm text-amber-950 dark:text-amber-200"
+        >
+          <p className="font-semibold">No warehouses assigned to your account yet</p>
+          <p className="text-xs mt-1 text-amber-800 dark:text-amber-300">
+            Your Supabase profile is active, but PostgreSQL Row Level Security scopes inventory by
+            warehouse membership. Ask an Admin to assign you to one or more warehouses.
+          </p>
+        </div>
+      )}
 
       {/* 4 KPI Summary Cards */}
       <section
@@ -189,10 +220,15 @@ export function DashboardView({
                 </span>
               </div>
               <div className="mt-3 font-display text-3xl font-semibold text-slate-900 dark:text-slate-50 tracking-tight tabular-nums">
-                <CountUp to={metrics.activeWarehousesCount} trigger="load" duration={0.7} />
+                <CountUp
+                  from={activeWarehouses.length}
+                  to={activeWarehouses.length}
+                  trigger="load"
+                  duration={0.45}
+                />
               </div>
               <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span>Active network hubs & stores</span>
+                <span>{activeWarehouses.length} active network hubs & stores</span>
                 <ArrowRight className="w-3.5 h-3.5 text-slate-400 opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all" />
               </div>
             </button>
@@ -296,7 +332,7 @@ export function DashboardView({
             </div>
             <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>
-                {isAllMode ? 'Units across all active warehouses' : 'On-hand units in this location'}
+                {isAllMode ? 'Units across accessible warehouses' : 'On-hand units in this location'}
               </span>
               <ArrowRight className="w-3.5 h-3.5 text-slate-400 opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all" />
             </div>
@@ -354,9 +390,90 @@ export function DashboardView({
         </SpotlightCard>
       </section>
 
-      {/* Main Content Grid: Activity Chart + Quick Actions & Attention Items */}
+      {/* Total Stock Value Card (Strictly Admin-Only Confirmed Purchase Cost × Available Stock) */}
+      <section
+        aria-label="Total stock value summary"
+        className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+      >
+        {!isAdmin ? (
+          <div className="flex items-start gap-3.5 min-w-0">
+            <span className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+              <Lock className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Total Stock Value (Purchase Cost Basis)
+                </h3>
+                <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                  Admin-Only
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Purchase costs and inventory valuation metrics are restricted to Administrators via
+                PostgreSQL Row Level Security. You can still view selling prices and stock
+                quantities for your assigned warehouses.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-start gap-3.5 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <IndianRupee className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                    Total Stock Value
+                  </span>
+                  <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                    Confirmed Purchase Cost × Available Stock
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded-md ${
+                      valuation.unconfirmedSkuCount > 0
+                        ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800'
+                        : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800'
+                    }`}
+                  >
+                    {valuation.confirmedSkuCount} / {valuation.totalSkuCount} SKUs Confirmed
+                  </span>
+                </div>
+
+                <div className="mt-1.5 flex flex-wrap items-baseline gap-3">
+                  <span className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 dark:text-slate-50 tracking-tight tabular-nums">
+                    {formatCurrency(valuation.totalConfirmedValue, currencySymbol)}
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {valuation.unconfirmedSkuCount > 0
+                      ? 'Valuation requires confirmed purchase costs. Unconfirmed SKUs are excluded from totals.'
+                      : 'All SKUs in scope have confirmed purchase costs persisted in PostgreSQL.'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 self-start lg:self-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigate('products')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <span>
+                  {valuation.unconfirmedSkuCount > 0
+                    ? 'Confirm Purchase Costs'
+                    : 'Review Purchase Costs'}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Main Content Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* Inventory Activity Chart (Mobile-Contained) */}
         <section className="xl:col-span-2 min-w-0 w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-4 sm:p-6 overflow-hidden">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4 sm:mb-5">
             <div className="min-w-0">
@@ -365,7 +482,7 @@ export function DashboardView({
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Daily units received (Stock IN) vs. issued (Stock OUT){' '}
-                {isAllMode ? 'across all warehouses' : `in ${selectedWarehouse.name}`}
+                {isAllMode ? 'across accessible warehouses' : `in ${selectedWarehouse.name}`}
               </p>
             </div>
 
@@ -394,7 +511,6 @@ export function DashboardView({
           ) : (
             <div className="w-full min-w-0">
               <div className="relative h-56 sm:h-64 w-full flex items-end pt-8 border-b border-slate-200 dark:border-slate-800">
-                {/* Dashed horizontal grid reference lines */}
                 <div className="absolute inset-x-0 top-8 bottom-0 flex flex-col justify-between pointer-events-none">
                   {[1, 0.5, 0].map((ratio, idx) => (
                     <div key={ratio} className="flex items-center w-full">
@@ -416,7 +532,6 @@ export function DashboardView({
                   ))}
                 </div>
 
-                {/* Bar Groups */}
                 <div className="relative z-10 flex-1 min-w-0 pl-7 sm:pl-9 h-full flex items-end justify-between sm:justify-around gap-1 sm:gap-3">
                   {activitySeries.map((point, idx) => {
                     const inPct = Math.max(
@@ -485,7 +600,6 @@ export function DashboardView({
                 </div>
               </div>
 
-              {/* X-Axis Labels */}
               <div className="pl-7 sm:pl-9 pt-2.5 flex items-center justify-between sm:justify-around gap-1 sm:gap-3">
                 {activitySeries.map((point) => {
                   const isHovered = hoveredDay === point.dateKey;
@@ -505,7 +619,6 @@ export function DashboardView({
                 })}
               </div>
 
-              {/* Hover / Tap Readout */}
               <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
                 {hoveredPoint ? (
                   <span className="font-medium text-slate-800 dark:text-slate-200 tabular-nums">
@@ -536,7 +649,6 @@ export function DashboardView({
           )}
         </section>
 
-        {/* Quick Actions & Needs Attention */}
         <section className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-4 sm:p-6 flex flex-col justify-between gap-6">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -547,19 +659,21 @@ export function DashboardView({
             </p>
 
             <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-2.5">
-              <button
-                type="button"
-                onClick={onOpenAddProduct}
-                className="group w-full flex items-center justify-between p-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-[0_1px_3px_rgba(37,99,235,0.28)] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-              >
-                <span className="flex items-center gap-3 min-w-0">
-                  <span className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
-                    <Plus className="w-4 h-4" />
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAddProduct}
+                  className="group w-full flex items-center justify-between p-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-[0_1px_3px_rgba(37,99,235,0.28)] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <span className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                      <Plus className="w-4 h-4" />
+                    </span>
+                    <span className="truncate">Add New Product</span>
                   </span>
-                  <span className="truncate">Add New Product</span>
-                </span>
-                <ArrowRight className="w-4 h-4 opacity-80 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
-              </button>
+                  <ArrowRight className="w-4 h-4 opacity-80 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
+                </button>
+              )}
 
               <button
                 type="button"
@@ -584,7 +698,9 @@ export function DashboardView({
                   <span className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
                     <ArrowRightLeft className="w-4 h-4" />
                   </span>
-                  <span className="truncate">Transfer Between Warehouses</span>
+                  <span className="truncate">
+                    {isAdmin ? 'Transfer Between Warehouses' : 'Request Stock Transfer'}
+                  </span>
                 </span>
                 <ArrowRight className="w-4 h-4 text-slate-400 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-blue-600" />
               </button>
@@ -598,7 +714,7 @@ export function DashboardView({
                   <span className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
                     <Bot className="w-4 h-4" />
                   </span>
-                  <span className="truncate">Ask AI Assistant (Demo)</span>
+                  <span className="truncate">Ask Inventory Assistant</span>
                 </span>
                 <ArrowRight className="w-4 h-4 text-slate-400 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-blue-600" />
               </button>
@@ -684,7 +800,6 @@ export function DashboardView({
         </section>
       </div>
 
-      {/* All-Warehouses Stock Distribution & Comparison Panel */}
       {isAllMode && warehouseSummaries.length > 0 && (
         <section className="min-w-0 w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-4 sm:p-6 overflow-hidden space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -770,7 +885,7 @@ export function DashboardView({
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isAllMode
-                ? 'Latest stock movements across all active warehouses'
+                ? 'Latest stock movements across accessible active warehouses'
                 : `Latest stock movements in ${selectedWarehouse.name}`}
             </p>
           </div>
@@ -797,46 +912,60 @@ export function DashboardView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-              {recentTransactions.map((mov) => (
-                <tr
-                  key={mov.id}
-                  className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
-                >
-                  <td className="py-3 px-4 sm:px-6">
-                    <div className="font-medium text-slate-900 dark:text-slate-100">
-                      {mov.productName}
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                      {mov.sku}
-                    </div>
-                  </td>
-                  <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
-                    {mov.warehouseName}
-                  </td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    {mov.type === 'IN' ? (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                        <ArrowDownLeft className="w-3.5 h-3.5" />
-                        <span>Stock IN</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                        <span>Stock OUT</span>
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                    {mov.type === 'IN' ? `+${mov.quantity}` : `-${mov.quantity}`}
-                  </td>
-                  <td className="py-3 px-4 text-slate-600 dark:text-slate-400 max-w-xs truncate">
-                    {mov.reference}
-                  </td>
-                  <td className="py-3 px-4 sm:px-6 text-right text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap">
-                    {formatDateTime(mov.createdAt)}
+              {recentTransactions.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                    No stock movements recorded yet for this warehouse scope.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                recentTransactions.map((mov) => (
+                  <tr
+                    key={mov.id}
+                    className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                  >
+                    <td className="py-3 px-4 sm:px-6">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">
+                        {mov.productName}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                        {mov.sku}
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
+                      {mov.warehouseName}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {mov.type === 'IN' ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                          <ArrowDownLeft className="w-3.5 h-3.5" />
+                          <span>Stock IN</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                          <span>Stock OUT</span>
+                        </span>
+                      )}
+                    </td>
+                    <td
+                      className={`py-3 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                        mov.type === 'IN'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-slate-900 dark:text-slate-100'
+                      }`}
+                    >
+                      {mov.type === 'IN' ? `+${mov.quantity}` : `-${mov.quantity}`}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 dark:text-slate-300 max-w-xs truncate">
+                      {mov.reference}
+                    </td>
+                    <td className="py-3 px-4 sm:px-6 text-right font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {formatDateTime(mov.createdAt)}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

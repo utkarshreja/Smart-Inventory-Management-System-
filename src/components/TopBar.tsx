@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Bell,
   Building2,
+  LogOut,
   Menu,
   Monitor,
   Moon,
@@ -11,14 +12,18 @@ import {
   PanelLeft,
   PanelLeftOpen,
   Plus,
+  RefreshCw,
   Search,
+  ShieldCheck,
   Sun,
+  UserCheck,
 } from 'lucide-react';
 import {
   NavigationPage,
   Product,
   StoreSettings,
   ThemePreference,
+  UserRole,
   WarehouseProductItem,
   WarehouseSummaryMetrics,
 } from '../types/inventory';
@@ -38,6 +43,12 @@ interface TopBarProps {
   warehouseSummaries: WarehouseSummaryMetrics[];
   totalUniqueProducts: number;
   combinedStockUnits: number;
+  userRole: UserRole;
+  userFullName: string;
+  userEmail: string;
+  onRefreshData?: () => void;
+  refreshing?: boolean;
+  onSignOut: () => void;
   onCycleTheme: () => void;
   products?: Product[];
   lowStockItems?: WarehouseProductItem[];
@@ -67,7 +78,7 @@ const QUICK_ROUTES: { id: NavigationPage; label: string; keywords: string }[] = 
   { id: 'movement-history', label: 'Movement History', keywords: 'audit log transactions' },
   { id: 'reports', label: 'Reports', keywords: 'analytics charts comparison' },
   { id: 'ai-assistant', label: 'AI Inventory Assistant', keywords: 'assistant prompt insights' },
-  { id: 'settings', label: 'Settings', keywords: 'preferences theme profile reset' },
+  { id: 'settings', label: 'Settings', keywords: 'preferences theme profile account' },
 ];
 
 const THEME_LABELS: Record<ThemePreference, string> = {
@@ -75,8 +86,6 @@ const THEME_LABELS: Record<ThemePreference, string> = {
   dark: 'Dark theme',
   system: 'System theme',
 };
-
-const AVATAR_URL = '/src/assets/images/store_manager_avatar_1796795685355.jpg';
 
 export function TopBar({
   activePage,
@@ -90,12 +99,17 @@ export function TopBar({
   warehouseSummaries,
   totalUniqueProducts,
   combinedStockUnits,
+  userRole,
+  userFullName,
+  userEmail,
+  onRefreshData,
+  refreshing = false,
+  onSignOut,
   onCycleTheme,
   products = [],
   lowStockItems = [],
   onRestockProduct,
 }: TopBarProps) {
-  const [imgError, setImgError] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
@@ -104,7 +118,10 @@ export function TopBar({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const alertsContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const initials = settings.managerName
+  const displayName = userFullName || userEmail || 'User';
+  const roleLabel = userRole === 'admin' ? 'Admin' : 'Warehouse Staff';
+
+  const initials = displayName
     .split(' ')
     .filter(Boolean)
     .slice(0, 2)
@@ -216,6 +233,7 @@ export function TopBar({
           warehouseSummaries={warehouseSummaries}
           totalUniqueProducts={totalUniqueProducts}
           combinedStockUnits={combinedStockUnits}
+          userRole={userRole}
           onManageWarehouses={() => onNavigate('warehouses')}
         />
 
@@ -229,9 +247,8 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Right Zone: Real Quick Search + Quick Action + Theme + Low-Stock Bell + Profile */}
+      {/* Right Zone: Search + Quick Action + Role Badge + Refresh + Theme + Bell + Profile + Sign Out */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        {/* Global Real Search Field (Desktop/Laptop) */}
         <div ref={searchContainerRef} className="relative hidden lg:block">
           <div className="relative flex items-center">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
@@ -252,7 +269,7 @@ export function TopBar({
                 setSearchOpen(e.target.value.trim().length > 0);
               }}
               placeholder="Search SKU or page..."
-              className="w-44 xl:w-56 pl-9 pr-11 py-1.5 h-[38px] text-[13px] bg-[#F6F9FE] dark:bg-slate-800/80 border border-[#E1E8F2] dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 rounded-[10px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 transition-colors"
+              className="w-44 xl:w-52 pl-9 pr-11 py-1.5 h-[38px] text-[13px] bg-[#F6F9FE] dark:bg-slate-800/80 border border-[#E1E8F2] dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 rounded-[10px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 transition-colors"
             />
             <span
               className="hidden xl:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-400 dark:text-slate-500 border border-[#E1E8F2] dark:border-slate-700 bg-white dark:bg-slate-900 rounded-md absolute right-2 pointer-events-none"
@@ -366,7 +383,6 @@ export function TopBar({
           )}
         </div>
 
-        {/* Quick Action Button */}
         <Magnet padding={24} magnetStrength={5} maxOffset={2} scale={1.015}>
           <button
             type="button"
@@ -390,7 +406,36 @@ export function TopBar({
           </button>
         </Magnet>
 
-        {/* Theme Switcher */}
+        {/* Authenticated Role Badge */}
+        <span
+          title={`Authenticated role: ${roleLabel}`}
+          className={`hidden sm:inline-flex items-center gap-1.5 h-[38px] px-2.5 rounded-[10px] border text-xs font-medium shrink-0 ${
+            userRole === 'admin'
+              ? 'border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300'
+              : 'border-amber-200 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
+          }`}
+        >
+          {userRole === 'admin' ? (
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <UserCheck className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="hidden xl:inline whitespace-nowrap">{roleLabel}</span>
+        </span>
+
+        {onRefreshData && (
+          <button
+            type="button"
+            onClick={onRefreshData}
+            disabled={refreshing}
+            title="Sync data from Supabase"
+            aria-label="Sync data from Supabase"
+            className="w-[38px] h-[38px] flex items-center justify-center rounded-[10px] border border-[#E1E8F2] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-[#F6F9FE] dark:hover:bg-slate-700/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60 shrink-0"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-blue-600' : ''}`} />
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onCycleTheme}
@@ -401,7 +446,6 @@ export function TopBar({
           <ThemeIcon className="w-4 h-4" />
         </button>
 
-        {/* Real Low-Stock Alerts Notification Popover */}
         <div ref={alertsContainerRef} className="relative">
           <button
             type="button"
@@ -493,34 +537,33 @@ export function TopBar({
           )}
         </div>
 
-        {/* User Profile Link */}
         <button
           type="button"
           onClick={() => onNavigate('settings')}
-          aria-label={`Open settings for ${settings.managerName}`}
-          className="group flex items-center gap-2 pl-1.5 sm:pl-2.5 border-l border-[#E1E8F2] dark:border-slate-800 hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-lg shrink-0"
+          aria-label={`Open settings for ${displayName}`}
+          className="group flex items-center gap-2 pl-1.5 sm:pl-2 border-l border-[#E1E8F2] dark:border-slate-800 hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-lg shrink-0"
         >
-          {!imgError ? (
-            <img
-              src={AVATAR_URL}
-              alt={settings.managerName}
-              referrerPolicy="no-referrer"
-              onError={() => setImgError(true)}
-              className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700 ring-2 ring-transparent group-hover:ring-blue-100 dark:group-hover:ring-blue-900 transition-all shrink-0"
-            />
-          ) : (
-            <div className="w-8 h-8 rounded-full bg-blue-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
-              {initials || 'SJ'}
-            </div>
-          )}
+          <div className="w-8 h-8 rounded-full bg-blue-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+            {initials || 'U'}
+          </div>
           <div className="hidden 2xl:block text-left">
-            <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 leading-tight whitespace-nowrap">
-              {settings.managerName}
+            <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 leading-tight whitespace-nowrap max-w-[140px] truncate">
+              {displayName}
             </span>
             <span className="block text-[11px] text-slate-500 dark:text-slate-400 leading-tight whitespace-nowrap">
-              {settings.managerRole}
+              {roleLabel}
             </span>
           </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onSignOut}
+          title="Sign out"
+          aria-label="Sign out"
+          className="w-[38px] h-[38px] flex items-center justify-center rounded-[10px] border border-[#E1E8F2] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50/70 dark:hover:bg-red-950/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0"
+        >
+          <LogOut className="w-4 h-4" />
         </button>
       </div>
     </header>

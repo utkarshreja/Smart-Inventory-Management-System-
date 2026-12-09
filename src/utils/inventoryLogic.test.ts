@@ -7,12 +7,14 @@ import {
   SAMPLE_WAREHOUSES,
   SAMPLE_WAREHOUSE_STOCK,
 } from '../data/sampleData';
+import { formatCurrency } from './formatters';
 import {
   applyStockMovement,
   applyStockTransfer,
   buildActivityChartSeries,
   buildConsolidatedProducts,
   computeDashboardMetrics,
+  computeStockValuation,
   computeWarehouseSummaries,
   filterMovements,
   filterProducts,
@@ -107,7 +109,7 @@ test('validateWarehouseForm catches duplicate warehouse code and invalid capacit
   assert.ok(errors.capacityUnits);
 });
 
-test('validateProductForm catches missing fields and duplicate SKU', () => {
+test('validateProductForm catches missing fields, duplicate SKU, and unconfirmed cost confirm attempt', () => {
   const errors = validateProductForm(
     {
       name: '',
@@ -115,7 +117,9 @@ test('validateProductForm catches missing fields and duplicate SKU', () => {
       category: 'Notebooks & Paper',
       reorderLevel: -1,
       availableStock: 10,
-      unitPrice: 4,
+      sellingPrice: 4,
+      purchaseCost: null,
+      costConfirmed: true,
       supplier: '',
     },
     SAMPLE_PRODUCTS
@@ -124,6 +128,7 @@ test('validateProductForm catches missing fields and duplicate SKU', () => {
   assert.ok(errors.name);
   assert.ok(errors.sku?.includes('already belongs'));
   assert.ok(errors.reorderLevel);
+  assert.ok(errors.purchaseCost);
   assert.ok(errors.supplier);
 });
 
@@ -136,7 +141,9 @@ test('validateProductForm allows editing the same SKU on the same product', () =
       category: target.category,
       reorderLevel: target.reorderLevel,
       availableStock: target.availableStock,
-      unitPrice: target.unitPrice,
+      sellingPrice: target.sellingPrice,
+      purchaseCost: target.purchaseCost,
+      costConfirmed: target.costConfirmed,
       supplier: target.supplier,
     },
     SAMPLE_PRODUCTS,
@@ -237,6 +244,120 @@ test('stock transfer validates same-warehouse and over-stock, and transfers stoc
   assert.equal(res.updatedMovements.length, SAMPLE_MOVEMENTS.length + 2);
 });
 
+test('validateStockTransfer allows staff assigned to one warehouse to target another active network destination', () => {
+  const glaOnly = SAMPLE_WAREHOUSES.filter((w) => w.id === 'wh-gla');
+  const allDestinations = SAMPLE_WAREHOUSES.map((w) => ({ id: w.id, status: w.status }));
+
+  const errors = validateStockTransfer(
+    {
+      sourceWarehouseId: 'wh-gla',
+      destinationWarehouseId: 'wh-mathura',
+      productId: 'prod-1',
+      quantity: 10,
+      reference: 'REQ-STAFF-102',
+      notes: 'Return excess notebooks',
+    },
+    SAMPLE_WAREHOUSE_STOCK,
+    glaOnly,
+    SAMPLE_PRODUCTS,
+    allDestinations
+  );
+  assert.deepEqual(errors, {});
+});
+
+test('applyStockTransfer marks both Stock OUT and Stock IN movements Completed even when source or destination stays at or below reorder level', () => {
+  const customStocks = SAMPLE_WAREHOUSE_STOCK.map((ws) => {
+    if (ws.warehouseId === 'wh-mathura' && ws.productId === 'prod-11') {
+      return { ...ws, availableStock: 64, reorderLevel: 80 };
+    }
+    if (ws.warehouseId === 'wh-agra' && ws.productId === 'prod-11') {
+      return { ...ws, availableStock: 110, reorderLevel: 45 };
+    }
+    return ws;
+  });
+
+  const res = applyStockTransfer(
+    {
+      sourceWarehouseId: 'wh-mathura',
+      destinationWarehouseId: 'wh-agra',
+      productId: 'prod-11',
+      quantity: 4,
+      reference: 'TRF-2026-105',
+      notes: 'Exam blue books rebalance',
+    },
+    SAMPLE_PRODUCTS,
+    customStocks,
+    SAMPLE_WAREHOUSES,
+    SAMPLE_TRANSFERS,
+    SAMPLE_MOVEMENTS,
+    'Admin User',
+    '2026-12-09T03:00:00Z'
+  );
+
+  const mathuraRec = res.updatedWarehouseStocks.find(
+    (ws) => ws.warehouseId === 'wh-mathura' && ws.productId === 'prod-11'
+  )!;
+  const agraRec = res.updatedWarehouseStocks.find(
+    (ws) => ws.warehouseId === 'wh-agra' && ws.productId === 'prod-11'
+  )!;
+
+  assert.equal(mathuraRec.availableStock, 60);
+  assert.equal(agraRec.availableStock, 114);
+  assert.equal(res.newTransfer.status, 'approved');
+
+  const addedMovements = res.updatedMovements.slice(0, 2);
+  const inMove = addedMovements.find((m) => m.type === 'IN')!;
+  const outMove = addedMovements.find((m) => m.type === 'OUT')!;
+
+  assert.equal(outMove.previousStock, 64);
+  assert.equal(outMove.newStock, 60);
+  assert.equal(outMove.status, 'Completed');
+
+  assert.equal(inMove.previousStock, 110);
+  assert.equal(inMove.newStock, 114);
+  assert.equal(inMove.status, 'Completed');
+});
+
+test('applyStockTransfer throws on insufficient stock without partially mutating source or destination stock', () => {
+  const beforeMathura = SAMPLE_WAREHOUSE_STOCK.find(
+    (ws) => ws.warehouseId === 'wh-mathura' && ws.productId === 'prod-11'
+  )!.availableStock;
+  const beforeAgra = SAMPLE_WAREHOUSE_STOCK.find(
+    (ws) => ws.warehouseId === 'wh-agra' && ws.productId === 'prod-11'
+  )!.availableStock;
+
+  assert.throws(
+    () =>
+      applyStockTransfer(
+        {
+          sourceWarehouseId: 'wh-mathura',
+          destinationWarehouseId: 'wh-agra',
+          productId: 'prod-11',
+          quantity: beforeMathura + 50,
+          reference: 'TRF-OVER-LIMIT',
+          notes: '',
+        },
+        SAMPLE_PRODUCTS,
+        SAMPLE_WAREHOUSE_STOCK,
+        SAMPLE_WAREHOUSES,
+        SAMPLE_TRANSFERS,
+        SAMPLE_MOVEMENTS,
+        'Admin User'
+      ),
+    /Cannot transfer/
+  );
+
+  const afterMathura = SAMPLE_WAREHOUSE_STOCK.find(
+    (ws) => ws.warehouseId === 'wh-mathura' && ws.productId === 'prod-11'
+  )!.availableStock;
+  const afterAgra = SAMPLE_WAREHOUSE_STOCK.find(
+    (ws) => ws.warehouseId === 'wh-agra' && ws.productId === 'prod-11'
+  )!.availableStock;
+
+  assert.equal(afterMathura, beforeMathura);
+  assert.equal(afterAgra, beforeAgra);
+});
+
 test('computeWarehouseSummaries aggregates metrics per warehouse accurately', () => {
   const summaries = computeWarehouseSummaries(
     SAMPLE_WAREHOUSES,
@@ -293,4 +414,40 @@ test('generateDemoAssistantReply supports multi-warehouse comparison and scoped 
 test('getSuggestedRestockQuantity computes positive restock recommendation', () => {
   assert.equal(getSuggestedRestockQuantity({ availableStock: 0, reorderLevel: 12 }), 24);
   assert.equal(getSuggestedRestockQuantity({ availableStock: 18, reorderLevel: 25 }), 32);
+});
+
+test('computeStockValuation returns 0 for unconfirmed sample products and sums only confirmed purchase costs', () => {
+  const allItems = resolveWarehouseProductItems(
+    SAMPLE_PRODUCTS,
+    SAMPLE_WAREHOUSE_STOCK,
+    SAMPLE_WAREHOUSES,
+    'ALL'
+  );
+  const initialVal = computeStockValuation(allItems, SAMPLE_PRODUCTS);
+  assert.equal(initialVal.totalConfirmedValue, 0);
+  assert.equal(initialVal.confirmedSkuCount, 0);
+  assert.equal(initialVal.unconfirmedSkuCount, 12);
+  assert.equal(initialVal.totalSkuCount, 12);
+
+  // Confirm prod-1 (426 total units across 3 warehouses) with ₹35 purchase cost,
+  // and give prod-2 a draft purchaseCost without costConfirmed: true (must be ignored).
+  const updatedProducts = SAMPLE_PRODUCTS.map((p) => {
+    if (p.id === 'prod-1') return { ...p, purchaseCost: 35, costConfirmed: true };
+    if (p.id === 'prod-2') return { ...p, purchaseCost: 50, costConfirmed: false };
+    return p;
+  });
+  const updatedItems = resolveWarehouseProductItems(
+    updatedProducts,
+    SAMPLE_WAREHOUSE_STOCK,
+    SAMPLE_WAREHOUSES,
+    'ALL'
+  );
+  const nextVal = computeStockValuation(updatedItems, updatedProducts);
+  assert.equal(nextVal.totalConfirmedValue, (210 + 84 + 132) * 35);
+  assert.equal(nextVal.confirmedSkuCount, 1);
+  assert.equal(nextVal.unconfirmedSkuCount, 11);
+});
+
+test('formatCurrency formats INR with Indian number grouping', () => {
+  assert.equal(formatCurrency(123456.5), '₹1,23,456.50');
 });

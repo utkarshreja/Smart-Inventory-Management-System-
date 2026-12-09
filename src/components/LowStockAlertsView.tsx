@@ -10,6 +10,7 @@ import {
   Product,
   StockHealthStatus,
   StoreSettings,
+  UserRole,
   Warehouse,
   WarehouseStock,
 } from '../types/inventory';
@@ -27,6 +28,7 @@ interface LowStockAlertsViewProps {
   warehouseStocks: WarehouseStock[];
   settings: StoreSettings;
   selectedWarehouseId: string;
+  userRole: UserRole;
   onSelectWarehouse: (warehouseId: string) => void;
   onRestockProduct: (
     warehouseId: string,
@@ -41,11 +43,15 @@ export function LowStockAlertsView({
   warehouseStocks,
   settings,
   selectedWarehouseId,
+  userRole,
   onSelectWarehouse,
   onRestockProduct,
 }: LowStockAlertsViewProps) {
-  const [priorityFilter, setPriorityFilter] = useState<'ALL' | Exclude<StockHealthStatus, 'In Stock'>>('ALL');
+  const [priorityFilter, setPriorityFilter] = useState<
+    'ALL' | Exclude<StockHealthStatus, 'In Stock'>
+  >('ALL');
 
+  const isAdmin = userRole === 'admin';
   const activeWarehouses = useMemo(
     () => warehouses.filter((w) => w.status === 'Active'),
     [warehouses]
@@ -56,7 +62,8 @@ export function LowStockAlertsView({
     [activeWarehouses, selectedWarehouseId]
   );
 
-  const isAllMode = selectedWarehouseId === 'ALL' || !selectedWarehouse;
+  const allowAllOption = isAdmin || activeWarehouses.length > 1;
+  const isAllMode = (selectedWarehouseId === 'ALL' && allowAllOption) || !selectedWarehouse;
 
   const scopedLowStockItems = useMemo(() => {
     const resolved = resolveWarehouseProductItems(
@@ -86,7 +93,7 @@ export function LowStockAlertsView({
       <PageHeader
         contextLabel={
           isAllMode
-            ? `All Active Warehouses (${activeWarehouses.length})`
+            ? `Accessible Active Warehouses (${activeWarehouses.length})`
             : `${selectedWarehouse.name} (${selectedWarehouse.code})`
         }
         title="Low Stock Alerts"
@@ -112,9 +119,10 @@ export function LowStockAlertsView({
             id="alerts-warehouse-filter"
             value={isAllMode ? 'ALL' : selectedWarehouseId}
             onChange={(e) => onSelectWarehouse(e.target.value)}
-            className="w-full sm:w-auto max-w-full min-w-0 px-3 py-1.5 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            disabled={!isAdmin && activeWarehouses.length <= 1}
+            className="w-full sm:w-auto max-w-full min-w-0 px-3 py-1.5 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-75"
           >
-            <option value="ALL">All Warehouses</option>
+            {allowAllOption && <option value="ALL">All Warehouses</option>}
             {activeWarehouses.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.name} ({w.code})
@@ -158,7 +166,7 @@ export function LowStockAlertsView({
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
               {scopedLowStockItems.length === 0
                 ? 'Every stationery allocation in this scope currently exceeds its configured reorder threshold.'
-                : 'Try switching back to All Priorities or All Warehouses.'}
+                : 'Try switching back to All Priorities or another warehouse.'}
             </p>
           </div>
         ) : (

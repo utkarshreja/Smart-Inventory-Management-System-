@@ -12,6 +12,8 @@ export type NavigationPage =
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 
+export type UserRole = 'admin' | 'warehouse_staff';
+
 export type WarehouseStatus = 'Active' | 'Archived';
 
 export type ProductCategory =
@@ -27,6 +29,31 @@ export type MovementType = 'IN' | 'OUT';
 export type MovementStatus = 'Completed' | 'Needs Review';
 
 export type StockHealthStatus = 'In Stock' | 'Low Stock' | 'Critical' | 'Out of Stock';
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WarehouseMember {
+  id: string;
+  userId: string;
+  warehouseId: string;
+  assignedBy: string | null;
+  createdAt: string;
+}
+
+export interface TransferDestinationOption {
+  id: string;
+  name: string;
+  code: string;
+  status: WarehouseStatus;
+}
 
 export interface Warehouse {
   id: string;
@@ -55,7 +82,12 @@ export interface Product {
   category: ProductCategory;
   reorderLevel: number;
   availableStock: number;
-  unitPrice: number;
+  /** Selling price stored separately from purchase cost. */
+  sellingPrice: number;
+  /** Purchase cost per unit visible to Admin only; null for staff or until confirmed. */
+  purchaseCost: number | null;
+  /** Explicit flag indicating whether purchaseCost has been confirmed by an Admin. */
+  costConfirmed: boolean;
   supplier: string;
   updatedAt: string;
 }
@@ -95,9 +127,20 @@ export interface ProductFormValues {
   category: ProductCategory;
   reorderLevel: number;
   availableStock: number;
-  unitPrice: number;
+  sellingPrice: number;
+  purchaseCost: number | null;
+  costConfirmed: boolean;
   supplier: string;
   warehouseId?: string;
+}
+
+export interface StockValuationSummary {
+  totalConfirmedValue: number;
+  confirmedSkuCount: number;
+  unconfirmedSkuCount: number;
+  totalSkuCount: number;
+  confirmedUnitsCount: number;
+  totalUnitsCount: number;
 }
 
 export interface StockMovement {
@@ -113,6 +156,7 @@ export interface StockMovement {
   newStock: number;
   reference: string;
   status: MovementStatus;
+  transferId?: string | null;
   createdAt: string;
   recordedBy: string;
 }
@@ -125,7 +169,7 @@ export interface StockMovementInput {
   reference: string;
 }
 
-export type TransferStatus = 'Completed (Demo)' | 'Pending Review';
+export type TransferStatus = 'pending' | 'approved' | 'rejected';
 
 export interface StockTransfer {
   id: string;
@@ -142,6 +186,8 @@ export interface StockTransfer {
   status: TransferStatus;
   createdAt: string;
   initiatedBy: string;
+  reviewedAt?: string | null;
+  rejectionReason?: string | null;
 }
 
 export interface StockTransferInput {

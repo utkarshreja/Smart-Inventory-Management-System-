@@ -12,6 +12,7 @@ import {
   StockMovementInput,
   StockTransfer,
   StockTransferInput,
+  StockValuationSummary,
   Warehouse,
   WarehouseFormValues,
   WarehouseProductItem,
@@ -25,7 +26,8 @@ export interface ProductValidationErrors {
   category?: string;
   reorderLevel?: string;
   availableStock?: string;
-  unitPrice?: string;
+  sellingPrice?: string;
+  purchaseCost?: string;
   supplier?: string;
   warehouseId?: string;
 }
@@ -267,6 +269,70 @@ export function computeWarehouseSummaries(
   });
 }
 
+/**
+ * Calculates Total Stock Value strictly from confirmed purchase costs multiplied by available stock.
+ * Unconfirmed or null purchase costs are excluded so valuation never relies on selling prices or invented costs.
+ */
+export function computeStockValuation(
+  scopedItems: Array<
+    Pick<Product, 'id' | 'purchaseCost' | 'costConfirmed'> & { availableStock: number }
+  >,
+  scopedCatalogProducts?: Pick<Product, 'id' | 'purchaseCost' | 'costConfirmed'>[]
+): StockValuationSummary {
+  const skuSeen = new Map<string, boolean>();
+  let totalConfirmedValue = 0;
+  let confirmedUnitsCount = 0;
+  let totalUnitsCount = 0;
+
+  for (const item of scopedItems) {
+    totalUnitsCount += item.availableStock;
+    const isConfirmed =
+      item.costConfirmed === true &&
+      item.purchaseCost !== null &&
+      Number.isFinite(item.purchaseCost) &&
+      item.purchaseCost >= 0;
+
+    if (isConfirmed) {
+      totalConfirmedValue += item.availableStock * (item.purchaseCost as number);
+      confirmedUnitsCount += item.availableStock;
+    }
+
+    if (!skuSeen.has(item.id)) {
+      skuSeen.set(item.id, isConfirmed);
+    } else if (isConfirmed) {
+      skuSeen.set(item.id, true);
+    }
+  }
+
+  if (scopedCatalogProducts) {
+    for (const p of scopedCatalogProducts) {
+      if (!skuSeen.has(p.id)) {
+        const isConfirmed =
+          p.costConfirmed === true &&
+          p.purchaseCost !== null &&
+          Number.isFinite(p.purchaseCost) &&
+          p.purchaseCost >= 0;
+        skuSeen.set(p.id, isConfirmed);
+      }
+    }
+  }
+
+  let confirmedSkuCount = 0;
+  for (const confirmed of skuSeen.values()) {
+    if (confirmed) confirmedSkuCount += 1;
+  }
+
+  const totalSkuCount = skuSeen.size;
+  return {
+    totalConfirmedValue: Math.round(totalConfirmedValue * 100) / 100,
+    confirmedSkuCount,
+    unconfirmedSkuCount: totalSkuCount - confirmedSkuCount,
+    totalSkuCount,
+    confirmedUnitsCount,
+    totalUnitsCount,
+  };
+}
+
 export function buildActivityChartSeries(movements: StockMovement[], days = 6): DailyActivityPoint[] {
   const grouped = new Map<string, { stockIn: number; stockOut: number }>();
 
@@ -377,8 +443,23 @@ export function validateProductForm(
     errors.availableStock = 'Available stock must be a whole number of 0 or greater.';
   }
 
-  if (!Number.isFinite(values.unitPrice) || values.unitPrice < 0) {
-    errors.unitPrice = 'Unit price must be 0 or greater.';
+  if (!Number.isFinite(values.sellingPrice) || values.sellingPrice < 0) {
+    errors.sellingPrice = 'Demo selling price must be 0 or greater.';
+  }
+
+  if (values.purchaseCost !== null) {
+    if (!Number.isFinite(values.purchaseCost) || values.purchaseCost < 0) {
+      errors.purchaseCost = 'Purchase cost must be 0 or greater.';
+    }
+  }
+
+  if (
+    values.costConfirmed &&
+    (values.purchaseCost === null ||
+      !Number.isFinite(values.purchaseCost) ||
+      values.purchaseCost < 0)
+  ) {
+    errors.purchaseCost = 'Enter a valid purchase cost (0 or greater) before confirming.';
   }
 
   if (!values.supplier.trim()) {
@@ -554,11 +635,13 @@ export function validateStockTransfer(
   input: StockTransferInput,
   warehouseStocks: WarehouseStock[],
   warehouses: Warehouse[],
-  products: Product[]
+  products: Product[],
+  destinationWarehouses?: Array<Pick<Warehouse, 'id' | 'status'>>
 ): TransferValidationErrors {
   const errors: TransferValidationErrors = {};
   const sourceWh = warehouses.find((w) => w.id === input.sourceWarehouseId && w.status === 'Active');
-  const destWh = warehouses.find((w) => w.id === input.destinationWarehouseId && w.status === 'Active');
+  const destPool = destinationWarehouses ?? warehouses;
+  const destWh = destPool.find((w) => w.id === input.destinationWarehouseId && w.status === 'Active');
 
   if (!sourceWh) {
     errors.sourceWarehouseId = 'Please select an active source warehouse.';
@@ -679,7 +762,7 @@ export function applyStockTransfer(
     quantity: input.quantity,
     reference: input.reference.trim(),
     notes: input.notes.trim(),
-    status: 'Completed (Demo)',
+    status: 'approved',
     createdAt: timestamp,
     initiatedBy,
   };
@@ -696,7 +779,7 @@ export function applyStockTransfer(
     previousStock: sourcePrev,
     newStock: sourceNext,
     reference: `${transferId} · Transfer to ${destWh.code}`,
-    status: sourceNext <= sourceRec.reorderLevel ? 'Needs Review' : 'Completed',
+    status: 'Completed',
     createdAt: timestamp,
     recordedBy: initiatedBy,
   };
@@ -713,7 +796,7 @@ export function applyStockTransfer(
     previousStock: destPrev,
     newStock: destNext,
     reference: `${transferId} · Transfer from ${sourceWh.code}`,
-    status: destNext <= destReorder ? 'Needs Review' : 'Completed',
+    status: 'Completed',
     createdAt: timestamp,
     recordedBy: initiatedBy,
   };
@@ -927,7 +1010,7 @@ export function generateDemoAssistantReply(
 
     return {
       isDemoResponse: true,
-      content: `Across ${scopedMovements.length} recorded prototype transactions in ${scopeLabel}, the network logged +${metrics.totalStockInUnits} units received (IN) and -${metrics.totalStockOutUnits} units issued (OUT).\n\nMost recent activity:\n${lines.join(
+      content: `Across ${scopedMovements.length} recorded transactions in ${scopeLabel}, the network logged +${metrics.totalStockInUnits} units received (IN) and -${metrics.totalStockOutUnits} units issued (OUT).\n\nMost recent activity:\n${lines.join(
         '\n'
       )}`,
       highlights: [

@@ -1,17 +1,61 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Monitor, Moon, RotateCcw, Save, Sun } from 'lucide-react';
-import { StoreSettings, ThemePreference } from '../types/inventory';
+import {
+  AlertCircle,
+  CheckCircle2,
+  LogOut,
+  Monitor,
+  Moon,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Sun,
+  Users,
+} from 'lucide-react';
+import {
+  StoreSettings,
+  ThemePreference,
+  UserProfile,
+  UserRole,
+  Warehouse,
+  WarehouseMember,
+} from '../types/inventory';
 import { PageHeader } from './PageHeader';
 import SquishSwitch from './reactbits/SquishSwitch';
 
 interface SettingsViewProps {
   settings: StoreSettings;
+  currentUser: UserProfile;
+  warehouses: Warehouse[];
+  teamProfiles: UserProfile[];
+  teamWarehouseMembers: WarehouseMember[];
   isDark: boolean;
-  onSaveSettings: (updated: StoreSettings) => void;
-  onResetPrototypeData: () => void;
+  refreshing?: boolean;
+  onUpdateLocalPreferences: (
+    patch: Partial<
+      Pick<
+        StoreSettings,
+        'theme' | 'lowStockEmailAlerts' | 'dailyDigestSummary' | 'compactTableDensity'
+      >
+    >
+  ) => void;
+  onUpdateOwnName: (fullName: string) => Promise<void>;
+  onSaveOrganizationSettings: (input: {
+    storeName: string;
+    campusLocation: string;
+    defaultReorderMultiplier: number;
+  }) => Promise<void>;
+  onToggleWarehouseMember: (
+    userId: string,
+    warehouseId: string,
+    currentlyAssigned: boolean
+  ) => Promise<void>;
+  onUpdateMemberProfile: (
+    userId: string,
+    patch: { role?: UserRole; isActive?: boolean }
+  ) => Promise<void>;
+  onRefreshData: () => Promise<void>;
+  onSignOut: () => Promise<void>;
 }
-
-const AVATAR_URL = '/src/assets/images/store_manager_avatar_1796795685355.jpg';
 
 const THEME_OPTIONS: Array<{
   id: ThemePreference;
@@ -26,83 +70,160 @@ const THEME_OPTIONS: Array<{
 
 export function SettingsView({
   settings,
+  currentUser,
+  warehouses,
+  teamProfiles,
+  teamWarehouseMembers,
   isDark,
-  onSaveSettings,
-  onResetPrototypeData,
+  refreshing = false,
+  onUpdateLocalPreferences,
+  onUpdateOwnName,
+  onSaveOrganizationSettings,
+  onToggleWarehouseMember,
+  onUpdateMemberProfile,
+  onRefreshData,
+  onSignOut,
 }: SettingsViewProps) {
-  const [formState, setFormState] = useState<StoreSettings>(settings);
+  const isAdmin = currentUser.role === 'admin';
+
+  const [fullNameInput, setFullNameInput] = useState(currentUser.fullName);
+  const [storeNameInput, setStoreNameInput] = useState(settings.storeName);
+  const [campusLocationInput, setCampusLocationInput] = useState(settings.campusLocation);
   const [multiplierInput, setMultiplierInput] = useState(
     String(settings.defaultReorderMultiplier)
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [memberBusyKey, setMemberBusyKey] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [imgError, setImgError] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   useEffect(() => {
-    setFormState(settings);
+    setFullNameInput(currentUser.fullName);
+  }, [currentUser.fullName]);
+
+  useEffect(() => {
+    setStoreNameInput(settings.storeName);
+    setCampusLocationInput(settings.campusLocation);
     setMultiplierInput(String(settings.defaultReorderMultiplier));
-  }, [settings]);
+  }, [settings.storeName, settings.campusLocation, settings.defaultReorderMultiplier]);
 
-  const handleThemeSelect = (theme: ThemePreference) => {
-    const next = { ...formState, theme };
-    setFormState(next);
-    onSaveSettings({ ...settings, theme });
-  };
+  const initials = (currentUser.fullName || currentUser.email || 'U')
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? '')
+    .join('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavedNotice(null);
+    setErrorBanner(null);
 
     const nextErrors: Record<string, string> = {};
-    if (!formState.storeName.trim()) {
-      nextErrors.storeName = 'Network / store name is required.';
+    if (!fullNameInput.trim()) {
+      nextErrors.fullName = 'Operator name is required.';
     }
-    if (!formState.managerName.trim()) {
-      nextErrors.managerName = 'Manager name is required.';
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formState.managerEmail.trim())) {
-      nextErrors.managerEmail = 'Please enter a valid email address.';
-    }
-
-    const mult = Number(multiplierInput);
-    if (!Number.isInteger(mult) || mult < 1 || mult > 5) {
-      nextErrors.defaultReorderMultiplier = 'Multiplier must be a whole number between 1 and 5.';
+    if (isAdmin) {
+      if (!storeNameInput.trim()) {
+        nextErrors.storeName = 'Organization name is required.';
+      }
+      const mult = Number(multiplierInput);
+      if (!Number.isInteger(mult) || mult < 1 || mult > 5) {
+        nextErrors.defaultReorderMultiplier = 'Multiplier must be a whole number between 1 and 5.';
+      }
     }
 
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
-    onSaveSettings({
-      ...formState,
-      storeName: formState.storeName.trim(),
-      campusLocation: formState.campusLocation.trim(),
-      managerName: formState.managerName.trim(),
-      managerRole: formState.managerRole.trim() || 'Operations Manager',
-      managerEmail: formState.managerEmail.trim(),
-      defaultReorderMultiplier: mult,
-    });
-    setSavedNotice('Preferences updated for the current prototype browser session.');
+    setSaving(true);
+    try {
+      if (fullNameInput.trim() !== currentUser.fullName) {
+        await onUpdateOwnName(fullNameInput.trim());
+      }
+      if (isAdmin) {
+        await onSaveOrganizationSettings({
+          storeName: storeNameInput.trim(),
+          campusLocation: campusLocationInput.trim(),
+          defaultReorderMultiplier: Number(multiplierInput),
+        });
+      }
+      setSavedNotice('Settings saved to Supabase PostgreSQL.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to save settings.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleReset = () => {
-    onResetPrototypeData();
-    setSavedNotice('Sample warehouses, catalog, transfers, and default preferences restored.');
+  const handleMembershipToggle = async (
+    userId: string,
+    warehouseId: string,
+    currentlyAssigned: boolean
+  ) => {
+    const key = `${userId}:${warehouseId}`;
+    setErrorBanner(null);
+    setSavedNotice(null);
+    setMemberBusyKey(key);
+    try {
+      await onToggleWarehouseMember(userId, warehouseId, currentlyAssigned);
+      setSavedNotice('Warehouse access updated.');
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Unable to update warehouse membership.'
+      );
+    } finally {
+      setMemberBusyKey(null);
+    }
+  };
+
+  const handleProfileUpdate = async (
+    userId: string,
+    patch: { role?: UserRole; isActive?: boolean }
+  ) => {
+    setErrorBanner(null);
+    setSavedNotice(null);
+    setMemberBusyKey(`profile:${userId}`);
+    try {
+      await onUpdateMemberProfile(userId, patch);
+      setSavedNotice('Team member permissions updated.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to update member permissions.');
+    } finally {
+      setMemberBusyKey(null);
+    }
   };
 
   return (
     <div className="space-y-6 max-w-4xl">
       <PageHeader
         title="Settings"
-        subtitle="Workspace theme, multi-warehouse profile, and restock calculation preferences."
+        subtitle="Account profile, workspace appearance, organization configuration, and warehouse access control."
         rightSlot={
-          <button
-            type="button"
-            onClick={handleReset}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Sample Data</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => {
+                void onRefreshData();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>Sync Supabase</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void onSignOut();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/60 transition-colors whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </button>
+          </div>
         }
       />
 
@@ -116,8 +237,18 @@ export function SettingsView({
         </div>
       )}
 
+      {errorBanner && (
+        <div
+          role="alert"
+          className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl px-4 py-3 flex items-center gap-2.5 text-sm text-red-900 dark:text-red-200"
+        >
+          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+          <span>{errorBanner}</span>
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} noValidate className="space-y-6">
-        {/* Theme Selector */}
+        {/* Theme Selector (Local UI Preference) */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6 space-y-4">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -128,17 +259,21 @@ export function SettingsView({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" role="radiogroup" aria-label="Appearance theme">
+          <div
+            className="grid grid-cols-1 sm:grid-cols-3 gap-3"
+            role="radiogroup"
+            aria-label="Appearance theme"
+          >
             {THEME_OPTIONS.map((opt) => {
               const Icon = opt.icon;
-              const active = formState.theme === opt.id;
+              const active = settings.theme === opt.id;
               return (
                 <button
                   key={opt.id}
                   type="button"
                   role="radio"
                   aria-checked={active}
-                  onClick={() => handleThemeSelect(opt.id)}
+                  onClick={() => onUpdateLocalPreferences({ theme: opt.id })}
                   className={`flex items-start gap-3 p-3.5 rounded-xl border text-left transition-all ${
                     active
                       ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100 ring-1 ring-blue-600'
@@ -166,33 +301,61 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Store & Profile Card */}
+        {/* Operator Profile & Organization Settings */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6 space-y-5">
           <div className="flex items-center gap-4 pb-5 border-b border-slate-200/80 dark:border-slate-800">
-            {!imgError ? (
-              <img
-                src={AVATAR_URL}
-                alt={formState.managerName}
-                referrerPolicy="no-referrer"
-                onError={() => setImgError(true)}
-                className="w-14 h-14 rounded-full object-cover border border-slate-200 dark:border-slate-700 ring-2 ring-slate-100 dark:ring-slate-800 shrink-0"
-              />
-            ) : (
-              <div className="w-14 h-14 rounded-full bg-slate-900 dark:bg-blue-600 text-white font-semibold flex items-center justify-center shrink-0">
-                SJ
-              </div>
-            )}
+            <div className="w-12 h-12 rounded-full bg-blue-600 text-white font-semibold flex items-center justify-center shrink-0">
+              {initials || 'U'}
+            </div>
             <div>
               <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                Network & Operator Profile
+                Operator Profile & Organization
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Displayed in the workspace header, transfers, and movement attribution logs
+                Authenticated via Supabase Auth · Role enforced by PostgreSQL RLS
               </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="settings-manager-name"
+                className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Operator Full Name
+              </label>
+              <input
+                id="settings-manager-name"
+                type="text"
+                value={fullNameInput}
+                onChange={(e) => setFullNameInput(e.target.value)}
+                className={`w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  errors.fullName ? 'border-red-500' : 'border-slate-300 dark:border-slate-700'
+                }`}
+              />
+              {errors.fullName && (
+                <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.fullName}</p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-manager-email"
+                className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Account Email & Role
+              </label>
+              <input
+                id="settings-manager-email"
+                type="text"
+                readOnly
+                disabled
+                value={`${currentUser.email} (${isAdmin ? 'Admin' : 'Warehouse Staff'})`}
+                className="w-full px-3 py-2 text-sm bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+
             <div>
               <label
                 htmlFor="settings-store-name"
@@ -203,9 +366,10 @@ export function SettingsView({
               <input
                 id="settings-store-name"
                 type="text"
-                value={formState.storeName}
-                onChange={(e) => setFormState({ ...formState, storeName: e.target.value })}
-                className={`w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                disabled={!isAdmin}
+                value={storeNameInput}
+                onChange={(e) => setStoreNameInput(e.target.value)}
+                className={`w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 dark:disabled:bg-slate-800/60 disabled:text-slate-500 ${
                   errors.storeName ? 'border-red-500' : 'border-slate-300 dark:border-slate-700'
                 }`}
               />
@@ -224,70 +388,11 @@ export function SettingsView({
               <input
                 id="settings-location"
                 type="text"
-                value={formState.campusLocation}
-                onChange={(e) => setFormState({ ...formState, campusLocation: e.target.value })}
-                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                disabled={!isAdmin}
+                value={campusLocationInput}
+                onChange={(e) => setCampusLocationInput(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 dark:disabled:bg-slate-800/60 disabled:text-slate-500"
               />
-            </div>
-
-            <div>
-              <label
-                htmlFor="settings-manager-name"
-                className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
-              >
-                Operator Name
-              </label>
-              <input
-                id="settings-manager-name"
-                type="text"
-                value={formState.managerName}
-                onChange={(e) => setFormState({ ...formState, managerName: e.target.value })}
-                className={`w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
-                  errors.managerName ? 'border-red-500' : 'border-slate-300 dark:border-slate-700'
-                }`}
-              />
-              {errors.managerName && (
-                <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.managerName}</p>
-              )}
-            </div>
-
-            <div>
-              <label
-                htmlFor="settings-manager-role"
-                className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
-              >
-                Role Title
-              </label>
-              <input
-                id="settings-manager-role"
-                type="text"
-                value={formState.managerRole}
-                onChange={(e) => setFormState({ ...formState, managerRole: e.target.value })}
-                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="settings-manager-email"
-                className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
-              >
-                Contact Email
-              </label>
-              <input
-                id="settings-manager-email"
-                type="email"
-                value={formState.managerEmail}
-                onChange={(e) => setFormState({ ...formState, managerEmail: e.target.value })}
-                className={`w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
-                  errors.managerEmail ? 'border-red-500' : 'border-slate-300 dark:border-slate-700'
-                }`}
-              />
-              {errors.managerEmail && (
-                <p className="mt-1 text-xs text-red-600 dark:text-red-400">
-                  {errors.managerEmail}
-                </p>
-              )}
             </div>
           </div>
         </section>
@@ -296,10 +401,11 @@ export function SettingsView({
         <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6 space-y-5">
           <div className="pb-4 border-b border-slate-200/80 dark:border-slate-800">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-              Application Preferences
+              Restock Rules & UI Preferences
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Configure restock calculation rules, alerts, and table display density
+              Organization multiplier is persisted in PostgreSQL; display toggles apply to your
+              browser workspace
             </p>
           </div>
 
@@ -317,9 +423,10 @@ export function SettingsView({
                 min={1}
                 max={5}
                 step={1}
+                disabled={!isAdmin}
                 value={multiplierInput}
                 onChange={(e) => setMultiplierInput(e.target.value)}
-                className={`w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                className={`w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 dark:disabled:bg-slate-800/60 disabled:text-slate-500 ${
                   errors.defaultReorderMultiplier
                     ? 'border-red-500'
                     : 'border-slate-300 dark:border-slate-700'
@@ -340,19 +447,16 @@ export function SettingsView({
                 htmlFor="settings-currency"
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
               >
-                Display Currency
+                Organization Currency
               </label>
-              <select
+              <input
                 id="settings-currency"
-                value={formState.currencySymbol}
-                onChange={(e) => setFormState({ ...formState, currencySymbol: e.target.value })}
-                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-              >
-                <option value="$">USD ($)</option>
-                <option value="₹">INR (₹)</option>
-                <option value="£">GBP (£)</option>
-                <option value="€">EUR (€)</option>
-              </select>
+                type="text"
+                readOnly
+                disabled
+                value={`INR (${settings.currencySymbol}) · Indian Number Grouping`}
+                className="w-full px-3 py-2 text-sm bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
             </div>
           </div>
 
@@ -368,9 +472,9 @@ export function SettingsView({
               </label>
               <SquishSwitch
                 id="pref-low-stock-alerts"
-                checked={formState.lowStockEmailAlerts}
+                checked={settings.lowStockEmailAlerts}
                 onChange={(checked) =>
-                  setFormState({ ...formState, lowStockEmailAlerts: checked })
+                  onUpdateLocalPreferences({ lowStockEmailAlerts: checked })
                 }
                 trackColor={isDark ? '#334155' : '#cbd5e1'}
                 trackOnColor="#2563eb"
@@ -391,14 +495,14 @@ export function SettingsView({
                   Daily Multi-Warehouse Digest
                 </span>
                 <span className="block text-xs text-slate-500 dark:text-slate-400">
-                  Frontend summary preference across active warehouse hubs
+                  Local workspace summary preference across active warehouse hubs
                 </span>
               </label>
               <SquishSwitch
                 id="pref-daily-digest"
-                checked={formState.dailyDigestSummary}
+                checked={settings.dailyDigestSummary}
                 onChange={(checked) =>
-                  setFormState({ ...formState, dailyDigestSummary: checked })
+                  onUpdateLocalPreferences({ dailyDigestSummary: checked })
                 }
                 trackColor={isDark ? '#334155' : '#cbd5e1'}
                 trackOnColor="#2563eb"
@@ -424,9 +528,9 @@ export function SettingsView({
               </label>
               <SquishSwitch
                 id="pref-compact-density"
-                checked={formState.compactTableDensity}
+                checked={settings.compactTableDensity}
                 onChange={(checked) =>
-                  setFormState({ ...formState, compactTableDensity: checked })
+                  onUpdateLocalPreferences({ compactTableDensity: checked })
                 }
                 trackColor={isDark ? '#334155' : '#cbd5e1'}
                 trackOnColor="#2563eb"
@@ -445,14 +549,145 @@ export function SettingsView({
           <div className="pt-2 flex justify-end">
             <button
               type="submit"
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:opacity-60"
             >
               <Save className="w-4 h-4" />
-              <span>Save Preferences</span>
+              <span>{saving ? 'Saving...' : 'Save Settings'}</span>
             </button>
           </div>
         </section>
       </form>
+
+      {/* Admin-Only Team & Warehouse Access Management */}
+      {isAdmin && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6 space-y-4">
+          <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-slate-800">
+            <div className="flex items-start gap-3">
+              <span className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" />
+              </span>
+              <div>
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Team & Warehouse Access (Admin Only)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Assign registered staff accounts to specific warehouses and manage account roles
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>RLS Enforced</span>
+            </span>
+          </div>
+
+          {teamProfiles.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              No registered user profiles loaded.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {teamProfiles.map((member) => {
+                const isSelf = member.id === currentUser.id;
+                const assignedIds = new Set(
+                  teamWarehouseMembers
+                    .filter((wm) => wm.userId === member.id)
+                    .map((wm) => wm.warehouseId)
+                );
+
+                return (
+                  <div key={member.id} className="py-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            {member.fullName || 'Unnamed User'}
+                          </span>
+                          {isSelf && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">
+                              You
+                            </span>
+                          )}
+                          {!member.isActive && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300">
+                              Inactive
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                          {member.email}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label={`Role for ${member.email}`}
+                          value={member.role}
+                          disabled={isSelf || memberBusyKey === `profile:${member.id}`}
+                          onChange={(e) =>
+                            void handleProfileUpdate(member.id, {
+                              role: e.target.value as UserRole,
+                            })
+                          }
+                          className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 disabled:opacity-60"
+                        >
+                          <option value="admin">Admin</option>
+                          <option value="warehouse_staff">Warehouse Staff</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          disabled={isSelf || memberBusyKey === `profile:${member.id}`}
+                          onClick={() =>
+                            void handleProfileUpdate(member.id, { isActive: !member.isActive })
+                          }
+                          className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors disabled:opacity-50 ${
+                            member.isActive
+                              ? 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+                              : 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {member.isActive ? 'Deactivate' : 'Activate'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                        Assigned Warehouses:
+                      </span>
+                      {warehouses.map((wh) => {
+                        const checked = assignedIds.has(wh.id);
+                        const busy = memberBusyKey === `${member.id}:${wh.id}`;
+                        return (
+                          <label
+                            key={wh.id}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-blue-50/70 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200'
+                                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            } ${busy ? 'opacity-60' : ''}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={busy}
+                              onChange={() => void handleMembershipToggle(member.id, wh.id, checked)}
+                              className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                            />
+                            <span className="font-mono text-[11px]">{wh.code}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

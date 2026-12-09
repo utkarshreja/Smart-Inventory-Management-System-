@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -6,16 +6,16 @@ import {
   BarChart3,
   Bot,
   Building2,
-  ChevronsUpDown,
   History,
   LayoutDashboard,
+  LogOut,
   Package,
   Settings,
   Store,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { NavigationPage } from '../types/inventory';
+import { NavigationPage, UserRole } from '../types/inventory';
 
 interface SidebarProps {
   activePage: NavigationPage;
@@ -26,8 +26,9 @@ interface SidebarProps {
   onCloseMobile: () => void;
   lowStockCount: number;
   storeName: string;
-  managerName?: string;
-  managerRole?: string;
+  userFullName: string;
+  userRole: UserRole;
+  onSignOut: () => void;
 }
 
 interface NavItem {
@@ -42,23 +43,22 @@ interface NavGroup {
   items: NavItem[];
 }
 
-const AVATAR_URL = '/src/assets/images/store_manager_avatar_1796795685355.jpg';
-
 export function Sidebar({
   activePage,
   onNavigate,
   collapsed,
-  onToggleCollapse,
   mobileOpen,
   onCloseMobile,
   lowStockCount,
   storeName,
-  managerName = 'Sarah Jenkins',
-  managerRole = 'Operations Manager',
+  userFullName,
+  userRole,
+  onSignOut,
 }: SidebarProps) {
-  const [imgError, setImgError] = useState(false);
+  const displayName = userFullName || 'Authenticated User';
+  const roleLabel = userRole === 'admin' ? 'Administrator' : 'Warehouse Staff';
 
-  const initials = managerName
+  const initials = displayName
     .split(' ')
     .filter(Boolean)
     .slice(0, 2)
@@ -196,56 +196,53 @@ export function Sidebar({
   );
 
   const renderProfileFooter = (isCollapsed: boolean) => (
-    <div className="p-3 border-t border-[#DFE7F3] dark:border-slate-800/90 shrink-0">
+    <div className="p-3 border-t border-[#DFE7F3] dark:border-slate-800/90 shrink-0 flex items-center gap-1.5">
       <button
         type="button"
         onClick={() => handleSelect('settings')}
-        title={isCollapsed ? `${managerName} · ${managerRole}` : 'Open account settings'}
-        aria-label={`Account profile: ${managerName}, ${managerRole}`}
-        className={`w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-[#E4EEFB] dark:hover:bg-slate-800/75 transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+        title={isCollapsed ? `${displayName} · ${roleLabel}` : 'Open account settings'}
+        aria-label={`Account profile: ${displayName}, ${roleLabel}`}
+        className={`flex-1 min-w-0 flex items-center gap-2.5 p-2 rounded-xl hover:bg-[#E4EEFB] dark:hover:bg-slate-800/75 transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
           isCollapsed ? 'justify-center' : ''
         }`}
       >
-        {!imgError ? (
-          <img
-            src={AVATAR_URL}
-            alt={managerName}
-            referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
-            className="w-8 h-8 rounded-full object-cover border border-white dark:border-slate-700 shadow-xs shrink-0"
-          />
-        ) : (
-          <div className="w-8 h-8 rounded-full bg-blue-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
-            {initials || 'SJ'}
-          </div>
-        )}
+        <div className="w-8 h-8 rounded-full bg-blue-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+          {initials || 'U'}
+        </div>
 
         {!isCollapsed && (
-          <>
-            <div className="min-w-0 flex-1">
-              <span className="block text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
-                {managerName}
-              </span>
-              <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight mt-0.5">
-                {managerRole}
-              </span>
-            </div>
-            <ChevronsUpDown className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
-          </>
+          <div className="min-w-0 flex-1">
+            <span className="block text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
+              {displayName}
+            </span>
+            <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight mt-0.5">
+              {roleLabel}
+            </span>
+          </div>
         )}
       </button>
+
+      {!isCollapsed && (
+        <button
+          type="button"
+          onClick={onSignOut}
+          title="Sign out"
+          aria-label="Sign out"
+          className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50/70 dark:hover:bg-red-950/40 transition-colors shrink-0"
+        >
+          <LogOut className="w-4 h-4" />
+        </button>
+      )}
     </div>
   );
 
   return (
     <>
-      {/* Desktop Collapsible Sidebar (Stationary 100vh, Light Pale Blue Surface) */}
       <aside
         className={`hidden lg:flex lg:flex-col lg:shrink-0 h-full min-h-0 bg-[#EEF4FC] dark:bg-[#0D1526] text-slate-800 dark:text-slate-100 border-r border-[#DFE7F3] dark:border-slate-800/90 transition-[width] duration-200 ease-out ${
           collapsed ? 'w-[72px]' : 'w-64'
         }`}
       >
-        {/* Brand Header */}
         <div
           className={`h-16 flex items-center border-b border-[#DFE7F3] dark:border-slate-800/90 px-4 shrink-0 ${
             collapsed ? 'justify-center' : 'justify-start'
@@ -273,7 +270,6 @@ export function Sidebar({
         {renderProfileFooter(collapsed)}
       </aside>
 
-      {/* Mobile Navigation Drawer */}
       <AnimatePresence>
         {mobileOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Bot, Info, RotateCcw, Send, User } from 'lucide-react';
+import { ArrowRight, Bot, Database, RotateCcw, Send, User } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
   ChatMessage,
@@ -34,9 +34,8 @@ function createInitialGreeting(): ChatMessage {
     id: 'msg-welcome',
     role: 'assistant',
     content:
-      'Hello! This is the AI Inventory Assistant frontend interface. Ask a question about your multi-warehouse stock or pick a suggested prompt to preview simulated demo responses.',
+      'Hello! Ask a question about your accessible multi-warehouse stock, low-stock alerts, or recent movement activity to get structured answers directly from your live Supabase inventory.',
     timestamp: new Date().toISOString(),
-    isDemoResponse: true,
   };
 }
 
@@ -98,7 +97,6 @@ export function AiAssistantView({
       role: 'assistant',
       content: replyData.content,
       highlights: replyData.highlights,
-      isDemoResponse: true,
       timestamp: new Date().toISOString(),
     };
 
@@ -121,10 +119,10 @@ export function AiAssistantView({
         contextLabel={
           selectedWarehouse
             ? `Scoped to ${selectedWarehouse.name} (${selectedWarehouse.code})`
-            : 'All Warehouses · Consolidated Assistant Context'
+            : 'Accessible Warehouses · Consolidated Assistant Context'
         }
         title="AI Inventory Assistant"
-        subtitle="Multi-warehouse conversational lookup interface · Frontend prototype preview"
+        subtitle="Multi-warehouse conversational lookup over your live RLS-scoped inventory"
         rightSlot={
           <button
             type="button"
@@ -141,13 +139,13 @@ export function AiAssistantView({
       />
 
       <div className="bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-800/70 rounded-xl px-4 py-3 flex items-start gap-3 text-sm text-slate-700 dark:text-slate-300">
-        <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+        <Database className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
         <div>
           <span className="font-medium text-slate-900 dark:text-slate-100">
-            Demo Mode (Frontend Simulation):
+            Live Inventory Lookup:
           </span>{' '}
-          Responses are deterministic simulated replies computed locally from your multi-warehouse
-          sample dataset.
+          Answers are computed deterministically from the warehouses, stock balances, and movements
+          authorized for your Supabase account.
         </div>
       </div>
 
@@ -183,12 +181,12 @@ export function AiAssistantView({
                   Inventory Assistant
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {selectedWarehouse ? selectedWarehouse.name : 'All Warehouses'}
+                  {selectedWarehouse ? selectedWarehouse.name : 'Accessible Warehouses'}
                 </p>
               </div>
             </div>
             <span className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-              Prototype UI
+              RLS Scoped
             </span>
           </div>
 
@@ -222,7 +220,7 @@ export function AiAssistantView({
                           isUser ? 'text-blue-100' : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
-                        {isUser ? 'You' : 'Demo Response · Simulated Assistant'}
+                        {isUser ? 'You' : 'Inventory Assistant'}
                       </span>
                       <span
                         className={`font-mono tabular-nums ${
@@ -301,7 +299,7 @@ export function AiAssistantView({
               Suggested Questions
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Click any prompt to query your multi-warehouse sample inventory.
+              Click any prompt to query your live multi-warehouse inventory.
             </p>
           </div>
 
@@ -324,8 +322,8 @@ export function AiAssistantView({
               Multi-Warehouse Scope
             </p>
             <p className="leading-relaxed">
-              Switch the Global Warehouse Selector in the top header to narrow AI Assistant replies
-              to a single warehouse or compare all active locations.
+              Switch the Global Warehouse Selector in the top header to narrow assistant replies to
+              a single warehouse or compare all accessible hubs.
             </p>
           </div>
         </aside>

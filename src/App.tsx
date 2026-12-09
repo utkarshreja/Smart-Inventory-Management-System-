@@ -3,9 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { AlertCircle, Loader2, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { motion, MotionConfig } from 'motion/react';
 import { AiAssistantView } from './components/AiAssistantView';
+import { AuthView } from './components/AuthView';
 import { DashboardView } from './components/DashboardView';
 import { LowStockAlertsView } from './components/LowStockAlertsView';
 import { MovementHistoryView } from './components/MovementHistoryView';
@@ -18,6 +21,8 @@ import { StockMovementView } from './components/StockMovementView';
 import { StockTransferView } from './components/StockTransferView';
 import { TopBar } from './components/TopBar';
 import { WarehousesView } from './components/WarehousesView';
+import { isSupabaseConfigured } from './lib/supabaseClient';
+import { authService } from './services/authService';
 import { inventoryService } from './services/inventoryService';
 import {
   NavigationPage,
@@ -27,40 +32,133 @@ import {
   StockMovementInput,
   StockTransfer,
   StockTransferInput,
+  StockValuationSummary,
   StoreSettings,
   ThemePreference,
+  TransferDestinationOption,
+  UserProfile,
+  UserRole,
   Warehouse,
   WarehouseFormValues,
+  WarehouseMember,
   WarehouseStock,
 } from './types/inventory';
 import {
-  applyStockMovement,
-  applyStockTransfer,
   computeDashboardMetrics,
   computeWarehouseSummaries,
   getLowStockProducts,
   getSuggestedRestockQuantity,
   resolveWarehouseProductItems,
 } from './utils/inventoryLogic';
+import { resolveAllowedSelectedWarehouse } from './utils/supabaseMappers';
+
+const LOCAL_PREFS_STORAGE_KEY = 'invento_ui_prefs_v1';
+
+interface LocalUiPreferences {
+  theme: ThemePreference;
+  lowStockEmailAlerts: boolean;
+  dailyDigestSummary: boolean;
+  compactTableDensity: boolean;
+}
+
+const DEFAULT_LOCAL_PREFS: LocalUiPreferences = {
+  theme: 'light',
+  lowStockEmailAlerts: true,
+  dailyDigestSummary: true,
+  compactTableDensity: false,
+};
+
+const DEFAULT_ORG_SETTINGS = {
+  storeName: 'INVENTO',
+  campusLocation: 'India Multi-Warehouse Network',
+  defaultReorderMultiplier: 2,
+  currencyCode: 'INR',
+  currencySymbol: '₹',
+};
+
+function loadLocalPreferences(): LocalUiPreferences {
+  if (typeof window === 'undefined') return DEFAULT_LOCAL_PREFS;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_LOCAL_PREFS;
+    const parsed = JSON.parse(raw) as Partial<LocalUiPreferences>;
+    return {
+      theme:
+        parsed.theme === 'dark' || parsed.theme === 'system' || parsed.theme === 'light'
+          ? parsed.theme
+          : DEFAULT_LOCAL_PREFS.theme,
+      lowStockEmailAlerts:
+        typeof parsed.lowStockEmailAlerts === 'boolean'
+          ? parsed.lowStockEmailAlerts
+          : DEFAULT_LOCAL_PREFS.lowStockEmailAlerts,
+      dailyDigestSummary:
+        typeof parsed.dailyDigestSummary === 'boolean'
+          ? parsed.dailyDigestSummary
+          : DEFAULT_LOCAL_PREFS.dailyDigestSummary,
+      compactTableDensity:
+        typeof parsed.compactTableDensity === 'boolean'
+          ? parsed.compactTableDensity
+          : DEFAULT_LOCAL_PREFS.compactTableDensity,
+    };
+  } catch {
+    return DEFAULT_LOCAL_PREFS;
+  }
+}
 
 export default function App() {
-  const initialState = useMemo(() => inventoryService.getInitialState(), []);
+  const [localPrefs, setLocalPrefs] = useState<LocalUiPreferences>(() => loadLocalPreferences());
 
-  const [warehouses, setWarehouses] = useState<Warehouse[]>(initialState.warehouses);
-  const [products, setProducts] = useState<Product[]>(initialState.products);
-  const [warehouseStocks, setWarehouseStocks] = useState<WarehouseStock[]>(
-    initialState.warehouseStocks
-  );
-  const [movements, setMovements] = useState<StockMovement[]>(initialState.movements);
-  const [transfers, setTransfers] = useState<StockTransfer[]>(initialState.transfers);
-  const [settings, setSettings] = useState<StoreSettings>(initialState.settings);
+  // Supabase Auth & Profile state
+  const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
+  const [session, setSession] = useState<Session | null>(null);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
 
-  // 'ALL' = All Warehouses consolidated overview; otherwise specific warehouse ID
+  // Live PostgreSQL inventory state
+  const [dataLoading, setDataLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [hasLoadedSnapshot, setHasLoadedSnapshot] = useState(false);
+
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [transferDestinations, setTransferDestinations] = useState<TransferDestinationOption[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [warehouseStocks, setWarehouseStocks] = useState<WarehouseStock[]>([]);
+  const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [transfers, setTransfers] = useState<StockTransfer[]>([]);
+  const [orgSettings, setOrgSettings] = useState(DEFAULT_ORG_SETTINGS);
+  const [valuationSummary, setValuationSummary] = useState<StockValuationSummary | null>(null);
+  const [teamProfiles, setTeamProfiles] = useState<UserProfile[]>([]);
+  const [teamWarehouseMembers, setTeamWarehouseMembers] = useState<WarehouseMember[]>([]);
+
+  // Navigation & UI state
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('ALL');
-
   const [activePage, setActivePage] = useState<NavigationPage>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Add/Edit Product modal state
+  const [productModalOpen, setProductModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [editingWarehouseId, setEditingWarehouseId] = useState<string | null>(null);
+
+  // Pre-filled restock target when jumping from Low Stock Alerts / Dashboard / Warehouse Details
+  const [restockTarget, setRestockTarget] = useState<{
+    warehouseId: string | null;
+    productId: string | null;
+    quantity: number | null;
+  }>({ warehouseId: null, productId: null, quantity: null });
+
+  const activeUserIdRef = useRef<string | null>(null);
+
+  // Persist local UI preferences
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LOCAL_PREFS_STORAGE_KEY, JSON.stringify(localPrefs));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [localPrefs]);
 
   // System dark media query tracking
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
@@ -77,23 +175,188 @@ export default function App() {
   }, []);
 
   const isDark =
-    settings.theme === 'dark' || (settings.theme === 'system' && systemPrefersDark);
+    localPrefs.theme === 'dark' || (localPrefs.theme === 'system' && systemPrefersDark);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
   }, [isDark]);
 
-  // Add/Edit Product modal state
-  const [productModalOpen, setProductModalOpen] = useState(false);
-  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [editingWarehouseId, setEditingWarehouseId] = useState<string | null>(null);
+  const resetInventoryState = useCallback(() => {
+    setWarehouses([]);
+    setTransferDestinations([]);
+    setProducts([]);
+    setWarehouseStocks([]);
+    setMovements([]);
+    setTransfers([]);
+    setOrgSettings(DEFAULT_ORG_SETTINGS);
+    setValuationSummary(null);
+    setTeamProfiles([]);
+    setTeamWarehouseMembers([]);
+    setHasLoadedSnapshot(false);
+    setDataError(null);
+    setSelectedWarehouseId('ALL');
+    setRestockTarget({ warehouseId: null, productId: null, quantity: null });
+    setProductModalOpen(false);
+  }, []);
 
-  // Pre-filled restock target when jumping from Low Stock Alerts / Dashboard / Warehouse Details
-  const [restockTarget, setRestockTarget] = useState<{
-    warehouseId: string | null;
-    productId: string | null;
-    quantity: number | null;
-  }>({ warehouseId: null, productId: null, quantity: null });
+  const loadProfileForSession = useCallback(
+    async (nextSession: Session | null) => {
+      if (!nextSession) {
+        activeUserIdRef.current = null;
+        setSession(null);
+        setCurrentUser(null);
+        resetInventoryState();
+        return;
+      }
+
+      activeUserIdRef.current = nextSession.user.id;
+      setSession(nextSession);
+      setAuthError(null);
+
+      try {
+        const { profile } = await authService.fetchUserProfileAndMemberships(
+          nextSession.user.id
+        );
+        if (activeUserIdRef.current !== nextSession.user.id) return;
+        setCurrentUser(profile);
+        if (!profile) {
+          setAuthError(
+            'Your authentication account exists, but no row was found in public.profiles. Contact an Administrator.'
+          );
+        }
+      } catch (err) {
+        if (activeUserIdRef.current !== nextSession.user.id) return;
+        setCurrentUser(null);
+        setAuthError(
+          err instanceof Error ? err.message : 'Unable to load user profile from PostgreSQL.'
+        );
+      }
+    },
+    [resetInventoryState]
+  );
+
+  // Restore session on mount & subscribe to auth state changes
+  useEffect(() => {
+    if (!isSupabaseConfigured) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    const initAuth = async () => {
+      try {
+        const existingSession = await authService.getSession();
+        if (cancelled) return;
+        await loadProfileForSession(existingSession);
+      } catch (err) {
+        if (cancelled) return;
+        setAuthError(err instanceof Error ? err.message : 'Unable to restore session.');
+      } finally {
+        if (!cancelled) {
+          setAuthLoading(false);
+        }
+      }
+    };
+
+    void initAuth();
+
+    const subscription = authService.onAuthStateChange((event, nextSession) => {
+      if (cancelled) return;
+      if (event === 'INITIAL_SESSION') return;
+
+      if (event === 'SIGNED_OUT' || !nextSession) {
+        void loadProfileForSession(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      if (
+        event === 'SIGNED_IN' ||
+        event === 'USER_UPDATED' ||
+        (event === 'TOKEN_REFRESHED' && activeUserIdRef.current !== nextSession.user.id)
+      ) {
+        void loadProfileForSession(nextSession).finally(() => {
+          if (!cancelled) setAuthLoading(false);
+        });
+      } else {
+        setSession(nextSession);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      subscription.unsubscribe();
+    };
+  }, [loadProfileForSession]);
+
+  const refreshSnapshot = useCallback(
+    async (options?: { initial?: boolean }) => {
+      if (!currentUser || !currentUser.isActive) return;
+
+      const isInitial = options?.initial ?? false;
+      if (isInitial) {
+        setDataLoading(true);
+      } else {
+        setRefreshing(true);
+      }
+      setDataError(null);
+
+      try {
+        const snapshot = await inventoryService.fetchInventorySnapshot(currentUser.role);
+        setWarehouses(snapshot.warehouses);
+        setTransferDestinations(snapshot.transferDestinations);
+        setProducts(snapshot.products);
+        setWarehouseStocks(snapshot.warehouseStocks);
+        setMovements(snapshot.movements);
+        setTransfers(snapshot.transfers);
+        setOrgSettings(snapshot.organizationSettings ?? DEFAULT_ORG_SETTINGS);
+        setValuationSummary(snapshot.valuationSummary);
+        setTeamProfiles(snapshot.teamProfiles);
+        setTeamWarehouseMembers(snapshot.teamWarehouseMembers);
+        setHasLoadedSnapshot(true);
+      } catch (err) {
+        setDataError(
+          err instanceof Error ? err.message : 'Unable to load inventory data from Supabase.'
+        );
+      } finally {
+        setDataLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [currentUser]
+  );
+
+  // Load inventory snapshot when an active profile is available
+  useEffect(() => {
+    if (!currentUser || !currentUser.isActive) return;
+    void refreshSnapshot({ initial: true });
+  }, [currentUser?.id, currentUser?.role, currentUser?.isActive, refreshSnapshot]);
+
+  // Keep selectedWarehouseId valid for the user's role & active warehouses
+  useEffect(() => {
+    if (!currentUser) return;
+    setSelectedWarehouseId((prev) =>
+      resolveAllowedSelectedWarehouse(prev, currentUser.role, warehouses)
+    );
+  }, [currentUser, warehouses]);
+
+  const settings: StoreSettings = useMemo(
+    () => ({
+      storeName: orgSettings.storeName,
+      campusLocation: orgSettings.campusLocation,
+      managerName: currentUser?.fullName || currentUser?.email || 'Authenticated User',
+      managerRole: currentUser?.role === 'admin' ? 'Administrator' : 'Warehouse Staff',
+      managerEmail: currentUser?.email || '',
+      defaultReorderMultiplier: orgSettings.defaultReorderMultiplier,
+      lowStockEmailAlerts: localPrefs.lowStockEmailAlerts,
+      dailyDigestSummary: localPrefs.dailyDigestSummary,
+      compactTableDensity: localPrefs.compactTableDensity,
+      currencySymbol: orgSettings.currencySymbol || '₹',
+      theme: localPrefs.theme,
+    }),
+    [orgSettings, currentUser, localPrefs]
+  );
 
   const metrics = useMemo(
     () =>
@@ -102,7 +365,7 @@ export default function App() {
         movements,
         warehouseStocks,
         warehouses,
-        selectedWarehouseId
+        selectedWarehouseId || 'ALL'
       ),
     [products, movements, warehouseStocks, warehouses, selectedWarehouseId]
   );
@@ -120,193 +383,222 @@ export default function App() {
   const scopedLowStockItems = useMemo(
     () =>
       getLowStockProducts(
-        resolveWarehouseProductItems(products, warehouseStocks, warehouses, selectedWarehouseId)
+        resolveWarehouseProductItems(
+          products,
+          warehouseStocks,
+          warehouses,
+          selectedWarehouseId || 'ALL'
+        )
       ),
     [products, warehouseStocks, warehouses, selectedWarehouseId]
   );
 
+  // Auth handlers
+  const handleSignIn = async (email: string, password: string) => {
+    setAuthError(null);
+    const nextSession = await authService.signInWithPassword(email, password);
+    await loadProfileForSession(nextSession);
+  };
+
+  const handleSignUp = async (email: string, password: string, fullName: string) => {
+    setAuthError(null);
+    const res = await authService.signUp(email, password, fullName);
+    if (res.session) {
+      await loadProfileForSession(res.session);
+    }
+    return { needsEmailConfirmation: res.needsEmailConfirmation };
+  };
+
+  const handleSignOut = async () => {
+    setAuthError(null);
+    try {
+      await authService.signOut();
+    } finally {
+      activeUserIdRef.current = null;
+      setSession(null);
+      setCurrentUser(null);
+      resetInventoryState();
+      setActivePage('dashboard');
+    }
+  };
+
+  // UI Handlers
+  const handleSelectWarehouse = (warehouseId: string) => {
+    if (!currentUser) return;
+    setSelectedWarehouseId(
+      resolveAllowedSelectedWarehouse(warehouseId, currentUser.role, warehouses)
+    );
+  };
+
+  const handleUpdateLocalPreferences = (
+    patch: Partial<
+      Pick<
+        StoreSettings,
+        'theme' | 'lowStockEmailAlerts' | 'dailyDigestSummary' | 'compactTableDensity'
+      >
+    >
+  ) => {
+    setLocalPrefs((prev) => ({
+      ...prev,
+      ...patch,
+    }));
+  };
+
+  const handleCycleTheme = () => {
+    const order: ThemePreference[] = ['light', 'dark', 'system'];
+    const nextTheme = order[(order.indexOf(localPrefs.theme) + 1) % order.length];
+    handleUpdateLocalPreferences({ theme: nextTheme });
+  };
+
   const handleOpenAddProduct = () => {
+    if (currentUser?.role !== 'admin') return;
     setEditingProduct(null);
-    setEditingWarehouseId(selectedWarehouseId !== 'ALL' ? selectedWarehouseId : null);
+    setEditingWarehouseId(
+      selectedWarehouseId && selectedWarehouseId !== 'ALL' ? selectedWarehouseId : null
+    );
     setProductModalOpen(true);
   };
 
   const handleOpenEditProduct = (product: Product, warehouseId?: string) => {
+    if (currentUser?.role !== 'admin') return;
     setEditingProduct(product);
     setEditingWarehouseId(
-      warehouseId ?? (selectedWarehouseId !== 'ALL' ? selectedWarehouseId : null)
+      warehouseId ??
+        (selectedWarehouseId && selectedWarehouseId !== 'ALL' ? selectedWarehouseId : null)
     );
     setProductModalOpen(true);
   };
 
-  const handleSaveProduct = (values: ProductFormValues, editingId?: string) => {
-    const now = new Date().toISOString();
-    const targetWhId =
-      values.warehouseId ||
-      (selectedWarehouseId !== 'ALL'
-        ? selectedWarehouseId
-        : warehouses.find((w) => w.status === 'Active')?.id ?? warehouses[0]?.id ?? '');
-
-    if (editingId) {
-      setProducts((prev) =>
-        prev.map((p) =>
-          p.id === editingId
-            ? {
-                ...p,
-                name: values.name,
-                sku: values.sku,
-                category: values.category,
-                unitPrice: values.unitPrice,
-                supplier: values.supplier,
-                updatedAt: now,
-              }
-            : p
-        )
-      );
-
-      if (targetWhId) {
-        setWarehouseStocks((prev) => {
-          const exists = prev.some(
-            (ws) => ws.warehouseId === targetWhId && ws.productId === editingId
-          );
-          if (exists) {
-            return prev.map((ws) =>
-              ws.warehouseId === targetWhId && ws.productId === editingId
-                ? {
-                    ...ws,
-                    availableStock: values.availableStock,
-                    reorderLevel: values.reorderLevel,
-                    updatedAt: now,
-                  }
-                : ws
-            );
-          }
-          return [
-            ...prev,
-            {
-              id: `ws-${Date.now()}`,
-              warehouseId: targetWhId,
-              productId: editingId,
-              availableStock: values.availableStock,
-              reorderLevel: values.reorderLevel,
-              updatedAt: now,
-            },
-          ];
-        });
-      }
-    } else {
-      const newProductId = `prod-${Date.now()}`;
-      const newProduct: Product = {
-        id: newProductId,
-        name: values.name,
-        sku: values.sku,
-        category: values.category,
-        reorderLevel: values.reorderLevel,
-        availableStock: values.availableStock,
-        unitPrice: values.unitPrice,
-        supplier: values.supplier,
-        updatedAt: now,
-      };
-      setProducts((prev) => [newProduct, ...prev]);
-
-      if (targetWhId) {
-        setWarehouseStocks((prev) => [
-          ...prev,
-          {
-            id: `ws-${Date.now()}`,
-            warehouseId: targetWhId,
-            productId: newProductId,
-            availableStock: values.availableStock,
-            reorderLevel: values.reorderLevel,
-            updatedAt: now,
-          },
-        ]);
-        setWarehouses((prev) =>
-          prev.map((w) => (w.id === targetWhId ? { ...w, lastActivityAt: now } : w))
-        );
-      }
+  const handleSaveProduct = async (values: ProductFormValues, editingId?: string) => {
+    if (currentUser?.role !== 'admin') {
+      throw new Error('Only Administrators can create or edit catalog products.');
     }
 
-    setProductModalOpen(false);
+    const editingTarget = editingId
+      ? products.find((p) => p.id === editingId) ?? editingProduct
+      : null;
+
+    const hasExistingWarehouseAllocation = Boolean(
+      editingTarget &&
+        values.warehouseId &&
+        warehouseStocks.some(
+          (ws) => ws.warehouseId === values.warehouseId && ws.productId === editingTarget.id
+        )
+    );
+
+    await inventoryService.saveProductAdmin({
+      values,
+      editingProduct: editingTarget,
+      hasExistingWarehouseAllocation,
+    });
+    await refreshSnapshot();
     setEditingProduct(null);
     setEditingWarehouseId(null);
   };
 
-  const handleSaveWarehouse = (values: WarehouseFormValues, editingId?: string) => {
-    const now = new Date().toISOString();
-    if (editingId) {
-      setWarehouses((prev) =>
-        prev.map((w) =>
-          w.id === editingId
-            ? {
-                ...w,
-                ...values,
-                lastActivityAt: now,
-              }
-            : w
-        )
-      );
-    } else {
-      const newWh: Warehouse = {
-        id: `wh-${Date.now()}`,
-        ...values,
-        status: 'Active',
-        lastActivityAt: now,
-        createdAt: now,
-      };
-      setWarehouses((prev) => [...prev, newWh]);
+  const handleSaveWarehouse = async (values: WarehouseFormValues, editingId?: string) => {
+    if (currentUser?.role !== 'admin') {
+      throw new Error('Only Administrators can manage warehouses.');
     }
+    if (editingId) {
+      await inventoryService.updateWarehouse(editingId, values);
+    } else {
+      await inventoryService.createWarehouse(values);
+    }
+    await refreshSnapshot();
   };
 
-  const handleToggleArchiveWarehouse = (warehouseId: string) => {
-    const now = new Date().toISOString();
-    setWarehouses((prev) =>
-      prev.map((w) => {
-        if (w.id !== warehouseId) return w;
-        const nextStatus = w.status === 'Active' ? 'Archived' : 'Active';
-        if (nextStatus === 'Archived' && selectedWarehouseId === warehouseId) {
-          setSelectedWarehouseId('ALL');
-        }
-        return {
-          ...w,
-          status: nextStatus,
-          lastActivityAt: now,
-        };
-      })
-    );
+  const handleToggleArchiveWarehouse = async (warehouseId: string) => {
+    if (currentUser?.role !== 'admin') {
+      throw new Error('Only Administrators can archive or restore warehouses.');
+    }
+    const target = warehouses.find((w) => w.id === warehouseId);
+    if (!target) return;
+    const nextStatus = target.status === 'Active' ? 'Archived' : 'Active';
+    await inventoryService.toggleWarehouseStatus(warehouseId, nextStatus);
+    await refreshSnapshot();
   };
 
-  const handleRecordMovement = (input: StockMovementInput) => {
-    const result = applyStockMovement(
-      products,
-      movements,
-      input,
-      settings.managerName,
-      new Date().toISOString(),
-      warehouseStocks,
-      warehouses
-    );
-    setProducts(result.updatedProducts);
-    setWarehouseStocks(result.updatedWarehouseStocks);
-    setWarehouses(result.updatedWarehouses);
-    setMovements(result.updatedMovements);
+  const handleRecordMovement = async (input: StockMovementInput): Promise<StockMovement> => {
+    const movement = await inventoryService.recordStockMovement(input);
+    await refreshSnapshot();
+    return movement;
   };
 
-  const handleExecuteTransfer = (input: StockTransferInput): StockTransfer => {
-    const result = applyStockTransfer(
-      input,
-      products,
-      warehouseStocks,
-      warehouses,
-      transfers,
-      movements,
-      settings.managerName
-    );
-    setWarehouseStocks(result.updatedWarehouseStocks);
-    setWarehouses(result.updatedWarehouses);
-    setTransfers(result.updatedTransfers);
-    setMovements(result.updatedMovements);
-    return result.newTransfer;
+  const handleExecuteTransfer = async (input: StockTransferInput): Promise<StockTransfer> => {
+    if (currentUser?.role === 'admin') {
+      const requested = await inventoryService.requestStockTransfer(input);
+      try {
+        const approved = await inventoryService.approveStockTransfer(requested.id);
+        await refreshSnapshot();
+        return approved;
+      } catch (err) {
+        await refreshSnapshot().catch(() => {});
+        throw err;
+      }
+    }
+
+    const pending = await inventoryService.requestStockTransfer(input);
+    await refreshSnapshot();
+    return pending;
+  };
+
+  const handleApprovePendingTransfer = async (transferId: string): Promise<StockTransfer> => {
+    const approved = await inventoryService.approveStockTransfer(transferId);
+    await refreshSnapshot();
+    return approved;
+  };
+
+  const handleRejectPendingTransfer = async (
+    transferId: string,
+    reason?: string
+  ): Promise<StockTransfer> => {
+    const rejected = await inventoryService.rejectStockTransfer(transferId, reason);
+    await refreshSnapshot();
+    return rejected;
+  };
+
+  const handleUpdateOwnName = async (fullName: string) => {
+    if (!currentUser) return;
+    const updated = await authService.updateOwnProfileName(currentUser.id, fullName);
+    setCurrentUser(updated);
+    await refreshSnapshot();
+  };
+
+  const handleSaveOrganizationSettings = async (input: {
+    storeName: string;
+    campusLocation: string;
+    defaultReorderMultiplier: number;
+  }) => {
+    await inventoryService.updateOrganizationSettings(input);
+    await refreshSnapshot();
+  };
+
+  const handleToggleWarehouseMember = async (
+    userId: string,
+    warehouseId: string,
+    currentlyAssigned: boolean
+  ) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Only Administrators can update warehouse memberships.');
+    }
+    if (currentlyAssigned) {
+      await inventoryService.removeWarehouseMember(userId, warehouseId);
+    } else {
+      await inventoryService.assignWarehouseMember(userId, warehouseId, currentUser.id);
+    }
+    await refreshSnapshot();
+  };
+
+  const handleUpdateMemberProfile = async (
+    userId: string,
+    patch: { role?: UserRole; isActive?: boolean }
+  ) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Only Administrators can update user roles or status.');
+    }
+    await inventoryService.updateUserProfileAdmin(userId, patch);
+    await refreshSnapshot();
   };
 
   const handleRestockShortcut = (
@@ -321,30 +613,168 @@ export default function App() {
     const target = whRecord ?? catalogProd;
     const qty =
       suggestedQuantity ??
-      (target
-        ? getSuggestedRestockQuantity(target, settings.defaultReorderMultiplier)
-        : 10);
+      (target ? getSuggestedRestockQuantity(target, settings.defaultReorderMultiplier) : 10);
     setRestockTarget({ warehouseId, productId, quantity: qty });
     setActivePage('stock-movement');
   };
 
-  const handleCycleTheme = () => {
-    const order: ThemePreference[] = ['light', 'dark', 'system'];
-    const nextTheme = order[(order.indexOf(settings.theme) + 1) % order.length];
-    setSettings((prev) => ({ ...prev, theme: nextTheme }));
-  };
+  // Gate 1: Restoring session
+  if (authLoading) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#F5F8FD] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+          <div className="bg-white dark:bg-slate-900 border border-[#E1E8F2] dark:border-slate-800 rounded-2xl p-6 shadow-sm flex items-center gap-3 text-sm font-medium">
+            <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+            <span>Restoring Invento session...</span>
+          </div>
+        </div>
+      </MotionConfig>
+    );
+  }
 
-  const handleResetPrototypeData = () => {
-    const fresh = inventoryService.getInitialState();
-    setWarehouses(fresh.warehouses);
-    setProducts(fresh.products);
-    setWarehouseStocks(fresh.warehouseStocks);
-    setMovements(fresh.movements);
-    setTransfers(fresh.transfers);
-    setSettings(fresh.settings);
-    setSelectedWarehouseId('ALL');
-    setRestockTarget({ warehouseId: null, productId: null, quantity: null });
-  };
+  // Gate 2: Unauthenticated -> AuthView
+  if (!session) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <AuthView onSignIn={handleSignIn} onSignUp={handleSignUp} authError={authError} />
+      </MotionConfig>
+    );
+  }
+
+  // Gate 3: Session active, profile missing or failed to load
+  if (!currentUser) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#F5F8FD] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#E1E8F2] dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+            {authError ? (
+              <>
+                <div className="flex items-start gap-3 text-red-700 dark:text-red-400">
+                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                      Unable to Load Account Profile
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">{authError}</p>
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadProfileForSession(session)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="flex items-center gap-3 text-sm font-medium">
+                <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                <span>Loading user profile and warehouse permissions...</span>
+              </div>
+            )}
+          </div>
+        </div>
+      </MotionConfig>
+    );
+  }
+
+  // Gate 4: Deactivated account
+  if (!currentUser.isActive) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#F5F8FD] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#E1E8F2] dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+            <div className="flex items-start gap-3">
+              <ShieldAlert className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  Account Deactivated
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                  Your account ({currentUser.email}) is currently marked inactive in{' '}
+                  <code className="font-mono">public.profiles</code>. Ask an Administrator to
+                  reactivate your access.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </MotionConfig>
+    );
+  }
+
+  // Gate 5: Initial data fetch from Supabase PostgreSQL
+  if (!hasLoadedSnapshot && dataLoading) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#F5F8FD] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+          <div className="bg-white dark:bg-slate-900 border border-[#E1E8F2] dark:border-slate-800 rounded-2xl p-6 shadow-sm flex items-center gap-3 text-sm font-medium">
+            <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+            <span>Loading live PostgreSQL inventory...</span>
+          </div>
+        </div>
+      </MotionConfig>
+    );
+  }
+
+  if (!hasLoadedSnapshot && dataError) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#F5F8FD] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#E1E8F2] dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+            <div className="flex items-start gap-3 text-red-700 dark:text-red-400">
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Failed to Load Inventory Data
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">{dataError}</p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void refreshSnapshot({ initial: true })}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Sync</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </MotionConfig>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -358,8 +788,9 @@ export default function App() {
           onCloseMobile={() => setMobileMenuOpen(false)}
           lowStockCount={settings.lowStockEmailAlerts ? metrics.lowStockCount : 0}
           storeName={settings.storeName}
-          managerName={settings.managerName}
-          managerRole={settings.managerRole}
+          userFullName={currentUser.fullName || currentUser.email}
+          userRole={currentUser.role}
+          onSignOut={() => void handleSignOut()}
         />
 
         <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full">
@@ -371,10 +802,16 @@ export default function App() {
             onNavigate={setActivePage}
             settings={settings}
             selectedWarehouseId={selectedWarehouseId}
-            onSelectWarehouse={setSelectedWarehouseId}
+            onSelectWarehouse={handleSelectWarehouse}
             warehouseSummaries={warehouseSummaries}
             totalUniqueProducts={allMetrics.totalProducts}
             combinedStockUnits={allMetrics.totalStockUnits}
+            userRole={currentUser.role}
+            userFullName={currentUser.fullName}
+            userEmail={currentUser.email}
+            onRefreshData={() => void refreshSnapshot()}
+            refreshing={refreshing}
+            onSignOut={() => void handleSignOut()}
             onCycleTheme={handleCycleTheme}
             products={products}
             lowStockItems={scopedLowStockItems}
@@ -383,6 +820,25 @@ export default function App() {
 
           <main className="flex-1 min-w-0 min-h-0 overflow-y-auto">
             <div className="p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto min-w-0">
+              {dataError && (
+                <div
+                  role="alert"
+                  className="mb-5 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-sm text-red-900 dark:text-red-200"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                    <span>{dataError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshSnapshot()}
+                    className="text-xs font-semibold text-red-800 dark:text-red-300 hover:underline shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
               <motion.div
                 key={`${activePage}-${selectedWarehouseId}`}
                 initial={{ opacity: 0, y: 4 }}
@@ -397,9 +853,12 @@ export default function App() {
                     warehouseStocks={warehouseStocks}
                     movements={movements}
                     metrics={metrics}
+                    valuationSummary={valuationSummary}
                     selectedWarehouseId={selectedWarehouseId}
+                    currencySymbol={settings.currencySymbol}
+                    userRole={currentUser.role}
                     isDark={isDark}
-                    onSelectWarehouse={setSelectedWarehouseId}
+                    onSelectWarehouse={handleSelectWarehouse}
                     onNavigate={setActivePage}
                     onOpenAddProduct={handleOpenAddProduct}
                     onRestockProduct={(whId, prodId) => handleRestockShortcut(whId, prodId)}
@@ -414,10 +873,11 @@ export default function App() {
                     movements={movements}
                     transfers={transfers}
                     settings={settings}
+                    userRole={currentUser.role}
                     isDark={isDark}
                     onSaveWarehouse={handleSaveWarehouse}
                     onToggleArchiveWarehouse={handleToggleArchiveWarehouse}
-                    onSelectWarehouseScope={setSelectedWarehouseId}
+                    onSelectWarehouseScope={handleSelectWarehouse}
                     onNavigate={setActivePage}
                     onRestockItem={(whId, prodId) => handleRestockShortcut(whId, prodId)}
                   />
@@ -430,7 +890,8 @@ export default function App() {
                     warehouseStocks={warehouseStocks}
                     settings={settings}
                     selectedWarehouseId={selectedWarehouseId}
-                    onSelectWarehouse={setSelectedWarehouseId}
+                    userRole={currentUser.role}
+                    onSelectWarehouse={handleSelectWarehouse}
                     onOpenAddModal={handleOpenAddProduct}
                     onOpenEditModal={handleOpenEditProduct}
                     onQuickRestock={(whId, prodId) => handleRestockShortcut(whId, prodId)}
@@ -454,11 +915,15 @@ export default function App() {
                 {activePage === 'stock-transfer' && (
                   <StockTransferView
                     warehouses={warehouses}
+                    transferDestinations={transferDestinations}
                     products={products}
                     warehouseStocks={warehouseStocks}
                     transfers={transfers}
                     selectedWarehouseId={selectedWarehouseId}
+                    userRole={currentUser.role}
                     onExecuteTransfer={handleExecuteTransfer}
+                    onApprovePendingTransfer={handleApprovePendingTransfer}
+                    onRejectPendingTransfer={handleRejectPendingTransfer}
                   />
                 )}
 
@@ -469,7 +934,8 @@ export default function App() {
                     warehouseStocks={warehouseStocks}
                     settings={settings}
                     selectedWarehouseId={selectedWarehouseId}
-                    onSelectWarehouse={setSelectedWarehouseId}
+                    userRole={currentUser.role}
+                    onSelectWarehouse={handleSelectWarehouse}
                     onRestockProduct={(whId, prodId, qty) =>
                       handleRestockShortcut(whId, prodId, qty)
                     }
@@ -482,7 +948,8 @@ export default function App() {
                     warehouses={warehouses}
                     settings={settings}
                     selectedWarehouseId={selectedWarehouseId}
-                    onSelectWarehouse={setSelectedWarehouseId}
+                    userRole={currentUser.role}
+                    onSelectWarehouse={handleSelectWarehouse}
                   />
                 )}
 
@@ -493,9 +960,11 @@ export default function App() {
                     warehouseStocks={warehouseStocks}
                     movements={movements}
                     transfers={transfers}
+                    valuationSummary={valuationSummary}
                     settings={settings}
                     selectedWarehouseId={selectedWarehouseId}
-                    onSelectWarehouse={setSelectedWarehouseId}
+                    userRole={currentUser.role}
+                    onSelectWarehouse={handleSelectWarehouse}
                     isDark={isDark}
                   />
                 )}
@@ -514,9 +983,19 @@ export default function App() {
                 {activePage === 'settings' && (
                   <SettingsView
                     settings={settings}
+                    currentUser={currentUser}
+                    warehouses={warehouses}
+                    teamProfiles={teamProfiles}
+                    teamWarehouseMembers={teamWarehouseMembers}
                     isDark={isDark}
-                    onSaveSettings={setSettings}
-                    onResetPrototypeData={handleResetPrototypeData}
+                    refreshing={refreshing}
+                    onUpdateLocalPreferences={handleUpdateLocalPreferences}
+                    onUpdateOwnName={handleUpdateOwnName}
+                    onSaveOrganizationSettings={handleSaveOrganizationSettings}
+                    onToggleWarehouseMember={handleToggleWarehouseMember}
+                    onUpdateMemberProfile={handleUpdateMemberProfile}
+                    onRefreshData={() => refreshSnapshot()}
+                    onSignOut={handleSignOut}
                   />
                 )}
               </motion.div>
@@ -532,6 +1011,8 @@ export default function App() {
           warehouses={warehouses}
           warehouseStocks={warehouseStocks}
           selectedWarehouseId={selectedWarehouseId}
+          currencySymbol={settings.currencySymbol}
+          userRole={currentUser.role}
           onClose={() => {
             setProductModalOpen(false);
             setEditingProduct(null);

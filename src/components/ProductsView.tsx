@@ -13,6 +13,7 @@ import {
   Product,
   ProductCategory,
   StoreSettings,
+  UserRole,
   Warehouse,
   WarehouseStock,
 } from '../types/inventory';
@@ -32,6 +33,7 @@ interface ProductsViewProps {
   warehouseStocks: WarehouseStock[];
   settings: StoreSettings;
   selectedWarehouseId: string;
+  userRole: UserRole;
   onSelectWarehouse: (warehouseId: string) => void;
   onOpenAddModal: () => void;
   onOpenEditModal: (product: Product, warehouseId?: string) => void;
@@ -44,6 +46,7 @@ export function ProductsView({
   warehouseStocks,
   settings,
   selectedWarehouseId,
+  userRole,
   onSelectWarehouse,
   onOpenAddModal,
   onOpenEditModal,
@@ -53,6 +56,7 @@ export function ProductsView({
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory | 'All'>('All');
   const [stockFilter, setStockFilter] = useState<'All' | 'Low Stock' | 'In Stock'>('All');
 
+  const isAdmin = userRole === 'admin';
   const activeWarehouses = useMemo(
     () => warehouses.filter((w) => w.status === 'Active'),
     [warehouses]
@@ -63,7 +67,8 @@ export function ProductsView({
     [activeWarehouses, selectedWarehouseId]
   );
 
-  const isAllMode = selectedWarehouseId === 'ALL' || !selectedWarehouse;
+  const allowAllOption = isAdmin || activeWarehouses.length > 1;
+  const isAllMode = (selectedWarehouseId === 'ALL' && allowAllOption) || !selectedWarehouse;
 
   const consolidatedRows = useMemo(
     () => buildConsolidatedProducts(products, warehouseStocks, warehouses),
@@ -97,26 +102,28 @@ export function ProductsView({
       <PageHeader
         contextLabel={
           isAllMode
-            ? `All Warehouses · ${consolidatedRows.length} Unique SKUs`
+            ? `Accessible Warehouses · ${consolidatedRows.length} Unique SKUs`
             : `${selectedWarehouse.name} (${selectedWarehouse.code})`
         }
         title="Product Catalog"
         subtitle={
           isAllMode
             ? 'Consolidated unique stationery SKUs with combined stock totals and per-warehouse distribution.'
-            : `Isolated shelf stock and reorder thresholds strictly inside ${selectedWarehouse.name}.`
+            : `Isolated shelf stock and reorder thresholds inside ${selectedWarehouse.name}.`
         }
         rightSlot={
-          <Magnet padding={34} magnetStrength={7} maxOffset={4} scale={1.015}>
-            <button
-              type="button"
-              onClick={onOpenAddModal}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 hover:shadow-[0_4px_12px_rgba(37,99,235,0.28)] transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Product</span>
-            </button>
-          </Magnet>
+          isAdmin ? (
+            <Magnet padding={34} magnetStrength={7} maxOffset={4} scale={1.015}>
+              <button
+                type="button"
+                onClick={onOpenAddModal}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 hover:shadow-[0_4px_12px_rgba(37,99,235,0.28)] transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Product</span>
+              </button>
+            </Magnet>
+          ) : undefined
         }
       />
 
@@ -146,9 +153,10 @@ export function ProductsView({
               id="products-warehouse-filter"
               value={isAllMode ? 'ALL' : selectedWarehouseId}
               onChange={(e) => onSelectWarehouse(e.target.value)}
-              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              disabled={!isAdmin && activeWarehouses.length <= 1}
+              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-75"
             >
-              <option value="ALL">All Warehouses (Consolidated)</option>
+              {allowAllOption && <option value="ALL">All Warehouses (Consolidated)</option>}
               {activeWarehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name} ({w.code})
@@ -226,7 +234,8 @@ export function ProductsView({
               No matching products found
             </h3>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
-              Try clearing your search or category filter, or add a new stationery item.
+              Try clearing your search or category filter
+              {isAdmin ? ', or add a new stationery item.' : '.'}
             </p>
             <div className="mt-4 flex items-center justify-center gap-3">
               <button
@@ -240,13 +249,15 @@ export function ProductsView({
               >
                 Clear Filters
               </button>
-              <button
-                type="button"
-                onClick={onOpenAddModal}
-                className="px-3.5 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
-              >
-                Add Product
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAddModal}
+                  className="px-3.5 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+                >
+                  Add Product
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -262,7 +273,8 @@ export function ProductsView({
                     {isAllMode ? 'Combined Stock' : 'Available Stock'}
                   </th>
                   <th className="py-3 px-4 text-right">Reorder Level</th>
-                  <th className="py-3 px-4 text-right">Unit Price</th>
+                  <th className="py-3 px-4 text-right">Selling Price</th>
+                  {isAdmin && <th className="py-3 px-4 text-right">Purchase Cost</th>}
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 sm:px-6 text-right">Actions</th>
                 </tr>
@@ -338,8 +350,30 @@ export function ProductsView({
                           <td
                             className={`${rowPad} px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300`}
                           >
-                            {formatCurrency(product.unitPrice, settings.currencySymbol)}
+                            {formatCurrency(product.sellingPrice, settings.currencySymbol)}
                           </td>
+                          {isAdmin && (
+                            <td className={`${rowPad} px-4 text-right whitespace-nowrap`}>
+                              {product.costConfirmed && product.purchaseCost !== null ? (
+                                <div className="inline-flex flex-col items-end">
+                                  <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                                    {formatCurrency(product.purchaseCost, settings.currencySymbol)}
+                                  </span>
+                                  <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                                    Confirmed
+                                  </span>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenEditModal(product, fallbackWhId)}
+                                  className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+                                >
+                                  Unconfirmed
+                                </button>
+                              )}
+                            </td>
+                          )}
                           <td className={`${rowPad} px-4 whitespace-nowrap`}>
                             {status === 'In Stock' && product.lowStockWarehouseCount === 0 && (
                               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
@@ -383,15 +417,17 @@ export function ProductsView({
                                   Restock
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => onOpenEditModal(product, fallbackWhId)}
-                                aria-label={`Edit ${product.name}`}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>Edit</span>
-                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenEditModal(product, fallbackWhId)}
+                                  aria-label={`Edit ${product.name}`}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>Edit</span>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -439,8 +475,30 @@ export function ProductsView({
                           <td
                             className={`${rowPad} px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300`}
                           >
-                            {formatCurrency(item.unitPrice, settings.currencySymbol)}
+                            {formatCurrency(item.sellingPrice, settings.currencySymbol)}
                           </td>
+                          {isAdmin && (
+                            <td className={`${rowPad} px-4 text-right whitespace-nowrap`}>
+                              {item.costConfirmed && item.purchaseCost !== null ? (
+                                <div className="inline-flex flex-col items-end">
+                                  <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                                    {formatCurrency(item.purchaseCost, settings.currencySymbol)}
+                                  </span>
+                                  <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                                    Confirmed
+                                  </span>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenEditModal(item, item.warehouseId)}
+                                  className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+                                >
+                                  Unconfirmed
+                                </button>
+                              )}
+                            </td>
+                          )}
                           <td className={`${rowPad} px-4 whitespace-nowrap`}>
                             {status === 'In Stock' && (
                               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
@@ -478,15 +536,17 @@ export function ProductsView({
                                   Restock
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => onOpenEditModal(item, item.warehouseId)}
-                                aria-label={`Edit ${item.name}`}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>Edit</span>
-                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenEditModal(item, item.warehouseId)}
+                                  aria-label={`Edit ${item.name}`}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>Edit</span>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>

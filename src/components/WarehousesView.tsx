@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   Archive,
   ArchiveRestore,
@@ -27,6 +28,7 @@ import {
   StockMovement,
   StockTransfer,
   StoreSettings,
+  UserRole,
   Warehouse,
   WarehouseFormValues,
   WarehouseStatus,
@@ -36,7 +38,6 @@ import { formatCurrency, formatDateTime } from '../utils/formatters';
 import {
   computeWarehouseSummaries,
   getStockHealthStatus,
-  resolveWarehouseProductItems,
 } from '../utils/inventoryLogic';
 import { PageHeader } from './PageHeader';
 import CountUp from './reactbits/CountUp';
@@ -51,9 +52,10 @@ interface WarehousesViewProps {
   movements: StockMovement[];
   transfers: StockTransfer[];
   settings: StoreSettings;
+  userRole: UserRole;
   isDark: boolean;
-  onSaveWarehouse: (values: WarehouseFormValues, editingId?: string) => void;
-  onToggleArchiveWarehouse: (warehouseId: string) => void;
+  onSaveWarehouse: (values: WarehouseFormValues, editingId?: string) => Promise<void>;
+  onToggleArchiveWarehouse: (warehouseId: string) => Promise<void>;
   onSelectWarehouseScope: (warehouseId: string) => void;
   onNavigate: (page: NavigationPage) => void;
   onRestockItem: (warehouseId: string, productId: string) => void;
@@ -66,6 +68,7 @@ export function WarehousesView({
   movements,
   transfers,
   settings,
+  userRole,
   isDark,
   onSaveWarehouse,
   onToggleArchiveWarehouse,
@@ -78,6 +81,10 @@ export function WarehousesView({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingWarehouse, setEditingWarehouse] = useState<Warehouse | null>(null);
   const [detailWarehouseId, setDetailWarehouseId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const isAdmin = userRole === 'admin';
 
   const summaries = useMemo(
     () => computeWarehouseSummaries(warehouses, products, warehouseStocks, movements),
@@ -105,7 +112,6 @@ export function WarehousesView({
 
   const detailItems = useMemo(() => {
     if (!activeDetailSummary) return [];
-    // Resolve directly even if archived so details remain inspectable
     const productMap = new Map(products.map((p) => [p.id, p]));
     return warehouseStocks
       .filter((ws) => ws.warehouseId === activeDetailSummary.warehouse.id && productMap.has(ws.productId))
@@ -141,13 +147,27 @@ export function WarehousesView({
   }, [activeDetailSummary, transfers]);
 
   const handleOpenAdd = () => {
+    setActionError(null);
     setEditingWarehouse(null);
     setModalOpen(true);
   };
 
   const handleOpenEdit = (wh: Warehouse) => {
+    setActionError(null);
     setEditingWarehouse(wh);
     setModalOpen(true);
+  };
+
+  const handleToggleArchive = async (warehouseId: string) => {
+    setActionError(null);
+    setTogglingId(warehouseId);
+    try {
+      await onToggleArchiveWarehouse(warehouseId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update warehouse status.');
+    } finally {
+      setTogglingId(null);
+    }
   };
 
   if (activeDetailSummary) {
@@ -183,14 +203,16 @@ export function WarehousesView({
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => handleOpenEdit(wh)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              <span>Edit Warehouse</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => handleOpenEdit(wh)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Edit Warehouse</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -206,7 +228,6 @@ export function WarehousesView({
           }
         />
 
-        {/* Warehouse Detail KPIs */}
         <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <SpotlightCard
             theme={isDark ? 'dark' : 'light'}
@@ -333,8 +354,7 @@ export function WarehousesView({
 
           {detailItems.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-              No products are allocated to this warehouse yet. Add a product or execute a stock
-              transfer into {wh.name}.
+              No products are allocated to this warehouse yet.
             </div>
           ) : (
             <div className="w-full overflow-x-auto">
@@ -346,7 +366,7 @@ export function WarehousesView({
                     <th className="py-3 px-4">Category</th>
                     <th className="py-3 px-4 text-right">Stock</th>
                     <th className="py-3 px-4 text-right">Reorder</th>
-                    <th className="py-3 px-4 text-right">Value</th>
+                    {isAdmin && <th className="py-3 px-4 text-right">Cost Value</th>}
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4 sm:px-6 text-right">Action</th>
                   </tr>
@@ -385,12 +405,20 @@ export function WarehousesView({
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                           {item.reorderLevel}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                          {formatCurrency(
-                            item.availableStock * item.unitPrice,
-                            settings.currencySymbol
-                          )}
-                        </td>
+                        {isAdmin && (
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            {item.costConfirmed && item.purchaseCost !== null ? (
+                              formatCurrency(
+                                item.availableStock * item.purchaseCost,
+                                settings.currencySymbol
+                              )
+                            ) : (
+                              <span className="font-sans text-[11px] text-amber-700 dark:text-amber-400">
+                                Unconfirmed cost
+                              </span>
+                            )}
+                          </td>
+                        )}
                         <td className="py-3 px-4 whitespace-nowrap">
                           {status === 'In Stock' ? (
                             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
@@ -491,14 +519,16 @@ export function WarehousesView({
                           {isInbound
                             ? `From ${trf.sourceWarehouseName}`
                             : `To ${trf.destinationWarehouseName}`}{' '}
-                          · {trf.id}
+                          · {trf.status}
                         </p>
                       </div>
                       <span
                         className={`font-mono tabular-nums text-xs font-semibold shrink-0 ${
-                          isInbound
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-400'
+                          trf.status === 'rejected'
+                            ? 'text-red-600 dark:text-red-400 line-through'
+                            : isInbound
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
                         }`}
                       >
                         {isInbound ? `+${trf.quantity}` : `-${trf.quantity}`}
@@ -519,11 +549,7 @@ export function WarehousesView({
             setModalOpen(false);
             setEditingWarehouse(null);
           }}
-          onSave={(vals, editId) => {
-            onSaveWarehouse(vals, editId);
-            setModalOpen(false);
-            setEditingWarehouse(null);
-          }}
+          onSave={onSaveWarehouse}
         />
       </div>
     );
@@ -533,20 +559,36 @@ export function WarehousesView({
     <div className="space-y-6">
       <PageHeader
         title="Warehouse Network"
-        subtitle="Manage regional hubs and campus stationery locations, inspect warehouse capacity, and view per-location stock."
+        subtitle={
+          isAdmin
+            ? 'Manage regional hubs and campus stationery locations, inspect warehouse capacity, and view per-location stock.'
+            : 'Assigned warehouses scoped by PostgreSQL Row Level Security for your staff account.'
+        }
         rightSlot={
-          <Magnet padding={30} magnetStrength={6} maxOffset={3} scale={1.015}>
-            <button
-              type="button"
-              onClick={handleOpenAdd}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Warehouse</span>
-            </button>
-          </Magnet>
+          isAdmin ? (
+            <Magnet padding={30} magnetStrength={6} maxOffset={3} scale={1.015}>
+              <button
+                type="button"
+                onClick={handleOpenAdd}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 transition-all duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Warehouse</span>
+              </button>
+            </Magnet>
+          ) : undefined
         }
       />
+
+      {actionError && (
+        <div
+          role="alert"
+          className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl px-4 py-3 flex items-center gap-2.5 text-sm text-red-900 dark:text-red-200"
+        >
+          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+          <span>{actionError}</span>
+        </div>
+      )}
 
       {/* Search & Status Filter */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -592,10 +634,16 @@ export function WarehousesView({
         <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl p-12 text-center">
           <Building2 className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
           <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-            No warehouses match your search
+            {warehouses.length === 0
+              ? 'No warehouses assigned'
+              : 'No warehouses match your search'}
           </h3>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Reset filters or add a new warehouse location to the network.
+            {warehouses.length === 0
+              ? isAdmin
+                ? 'Add a warehouse location to begin managing stock.'
+                : 'Contact an Administrator to assign your account to a warehouse.'
+              : 'Reset filters or adjust your search query.'}
           </p>
         </div>
       ) : (
@@ -620,7 +668,6 @@ export function WarehousesView({
                 }`}
               >
                 <div className="space-y-4">
-                  {/* Top Header */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0">
                       <span
@@ -653,7 +700,6 @@ export function WarehousesView({
                     </span>
                   </div>
 
-                  {/* Metadata */}
                   <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
                     <div className="flex items-center gap-2">
                       <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -671,7 +717,6 @@ export function WarehousesView({
                     </div>
                   </div>
 
-                  {/* Metrics Grid */}
                   <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                     <div>
                       <span className="block text-[11px] text-slate-500 dark:text-slate-400">
@@ -705,7 +750,6 @@ export function WarehousesView({
                     </div>
                   </div>
 
-                  {/* Capacity Bar */}
                   <div>
                     <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       <span>Capacity Utilization</span>
@@ -722,7 +766,6 @@ export function WarehousesView({
                   </div>
                 </div>
 
-                {/* Action Footer */}
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
@@ -733,38 +776,41 @@ export function WarehousesView({
                     <span>View Details</span>
                   </button>
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEdit(warehouse)}
-                      aria-label={`Edit ${warehouse.name}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>Edit</span>
-                    </button>
+                  {isAdmin && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(warehouse)}
+                        aria-label={`Edit ${warehouse.name}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onToggleArchiveWarehouse(warehouse.id)}
-                      aria-label={
-                        isArchived ? `Restore ${warehouse.name}` : `Archive ${warehouse.name}`
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
-                    >
-                      {isArchived ? (
-                        <>
-                          <ArchiveRestore className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Restore</span>
-                        </>
-                      ) : (
-                        <>
-                          <Archive className="w-3.5 h-3.5 text-slate-500" />
-                          <span>Archive</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        disabled={togglingId === warehouse.id}
+                        onClick={() => handleToggleArchive(warehouse.id)}
+                        aria-label={
+                          isArchived ? `Restore ${warehouse.name}` : `Archive ${warehouse.name}`
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-60"
+                      >
+                        {isArchived ? (
+                          <>
+                            <ArchiveRestore className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>{togglingId === warehouse.id ? 'Updating...' : 'Restore'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Archive className="w-3.5 h-3.5 text-slate-500" />
+                            <span>{togglingId === warehouse.id ? 'Updating...' : 'Archive'}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </SpotlightCard>
             );
@@ -780,11 +826,7 @@ export function WarehousesView({
           setModalOpen(false);
           setEditingWarehouse(null);
         }}
-        onSave={(vals, editId) => {
-          onSaveWarehouse(vals, editId);
-          setModalOpen(false);
-          setEditingWarehouse(null);
-        }}
+        onSave={onSaveWarehouse}
       />
     </div>
   );

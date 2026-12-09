@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { AlertCircle, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Warehouse, WarehouseFormValues } from '../types/inventory';
 import { validateWarehouseForm, WarehouseValidationErrors } from '../utils/inventoryLogic';
@@ -9,7 +9,7 @@ interface WarehouseModalProps {
   editingWarehouse: Warehouse | null;
   existingWarehouses: Warehouse[];
   onClose: () => void;
-  onSave: (values: WarehouseFormValues, editingId?: string) => void;
+  onSave: (values: WarehouseFormValues, editingId?: string) => Promise<void>;
 }
 
 const EMPTY_FORM: WarehouseFormValues = {
@@ -31,11 +31,15 @@ export function WarehouseModal({
   const [capacityInput, setCapacityInput] = useState('1200');
   const [errors, setErrors] = useState<WarehouseValidationErrors>({});
   const [submitted, setSubmitted] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setErrors({});
     setSubmitted(false);
+    setSaving(false);
+    setSubmitError(null);
     if (editingWarehouse) {
       setValues({
         name: editingWarehouse.name,
@@ -54,11 +58,11 @@ export function WarehouseModal({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !saving) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, saving]);
 
   if (!isOpen) return null;
 
@@ -67,9 +71,10 @@ export function WarehouseModal({
     capacityUnits: capacityInput.trim() === '' ? Number.NaN : Number(capacityInput),
   });
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitted(true);
+    setSubmitError(null);
 
     const parsed = parseValues();
     const validationErrors = validateWarehouseForm(
@@ -81,16 +86,24 @@ export function WarehouseModal({
 
     if (Object.keys(validationErrors).length > 0) return;
 
-    onSave(
-      {
-        name: parsed.name.trim(),
-        code: parsed.code.trim().toUpperCase(),
-        location: parsed.location.trim(),
-        managerName: parsed.managerName.trim(),
-        capacityUnits: parsed.capacityUnits,
-      },
-      editingWarehouse?.id
-    );
+    setSaving(true);
+    try {
+      await onSave(
+        {
+          name: parsed.name.trim(),
+          code: parsed.code.trim().toUpperCase(),
+          location: parsed.location.trim(),
+          managerName: parsed.managerName.trim(),
+          capacityUnits: parsed.capacityUnits,
+        },
+        editingWarehouse?.id
+      );
+      onClose();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Unable to save warehouse.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -115,20 +128,31 @@ export function WarehouseModal({
               {editingWarehouse ? 'Edit Warehouse' : 'Add New Warehouse'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Frontend prototype · Updates multi-warehouse directory in current session
+              Multi-warehouse hub details persisted to Supabase PostgreSQL
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
+            disabled={saving}
             aria-label="Close warehouse dialog"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} noValidate className="p-6 space-y-4">
+          {submitError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-200 flex items-start gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400 mt-0.5" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="warehouse-name"
@@ -254,15 +278,17 @@ export function WarehouseModal({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              disabled={saving}
+              className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              disabled={saving}
+              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg shadow-[0_1px_2px_rgba(37,99,235,0.28)] hover:bg-blue-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:opacity-60"
             >
-              {editingWarehouse ? 'Save Warehouse' : 'Add Warehouse'}
+              {saving ? 'Saving...' : editingWarehouse ? 'Save Warehouse' : 'Add Warehouse'}
             </button>
           </div>
         </form>
